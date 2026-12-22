@@ -1,0 +1,271 @@
+// Datenspeicher.
+// - Lokaler Modus (config.js leer): alles nur im Browser, mehrere Profile auf einem Gerät.
+// - Cloud-Modus (config.js ausgefüllt): Login über Supabase. Jede Person hat ein eigenes
+//   Konto und sieht nur ihre eigenen Daten. Änderungen werden sofort lokal gespeichert
+//   (funktioniert also auch ohne Netz im Studio) und im Hintergrund hochgeladen.
+
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
+
+const LOCAL_KEY = 'gymlog.v1';
+const CLOUD_PREFIX = 'gymlog.cloud.';
+const LAST_USER = 'gymlog.lastUser';
+const TABLE = 'gymlog_data';
+
+const empty = () => ({ profiles: [], active: null, data: {} });
+const emptyDoc = () => ({ profile: null, plan: null, sessions: [], custom: [] });
+
+export const cloudEnabled = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
+
+let state = empty();
+let client = null;
+let user = null;           // { id, email } im Cloud-Modus
+let sync = 'ok';           // ok | pending | offline | error
+let pushTimer = null;
+const listeners = new Set();
+const syncListeners = new Set();
+
+export const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+export function onChange(fn) { listeners.add(fn); }
+export function onSync(fn) { syncListeners.add(fn); }
+export function syncStatus() { return sync; }
+export function currentUser() { return user; }
+function setSync(s) { if (s !== sync) { sync = s; syncListeners.forEach(fn => fn(s)); } }
+
+// ---------- Start ----------
+// Liefert { needsLogin: true } wenn im Cloud-Modus niemand angemeldet ist.
+export async function init() {
+  if (!cloudEnabled) {
+    try { state = JSON.parse(localStorage.getItem(LOCAL_KEY)) || empty(); } catch { state = empty(); }
+    return { needsLogin: false };
+  }
+  try {
+    const { createClient } = await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm');
+    client = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { persistSession: true, autoRefreshToken: true } });
+    const { data } = await client.auth.getSession();
+    if (!data.session) return { needsLogin: true };
+    await startUser(data.session.user);
+  } catch {
+    // Offline beim ersten Laden: mit den zuletzt gespeicherten Daten weitermachen
+    const last = localStorage.getItem(LAST_USER);
+    if (!last) return { needsLogin: true, offline: true };
+    user = JSON.parse(last);
+    applyDoc(readCache().doc);
+    setSync('offline');
+  }
+  window.addEventListener('online', () => flush());
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refresh(); });
+  return { needsLogin: false };
+}
+
+export async function signIn(email, password) {
+  if (!client) throw new Error('Keine Verbindung zum Server. Prüfe dein Internet.');
+  let res;
+  try { res = await client.auth.signInWithPassword({ email, password }); }
+  catch { throw new Error('Keine Verbindung zum Server. Prüfe dein Internet.'); }
+  const { data, error } = res;
+  if (error) {
+    const m = error.message || '';
+    if (m === 'Invalid login credentials') throw new Error('E-Mail oder Passwort stimmt nicht.');
+    if (m === 'Email not confirmed') throw new Error('Die E-Mail-Adresse ist noch nicht bestätigt.');
+    if (/fetch|network/i.test(m) || error.status === 0) throw new Error('Keine Verbindung zum Server. Prüfe dein Internet.');
+    throw new Error(m);
+  }
+  await startUser(data.user);
+}
+
+export async function signOut() {
+  await flush();
+  if (sync === 'pending' || sync === 'offline') throw new Error('Noch nicht alles hochgeladen. Bitte mit Internet erneut versuchen.');
+  await client?.auth.signOut();
+  localStorage.removeItem(CLOUD_PREFIX + user.id);
+  localStorage.removeItem(LAST_USER);
+  user = null; state = empty();
+}
+
+async function startUser(u) {
+  user = { id: u.id, email: u.email };
+  localStorage.setItem(LAST_USER, JSON.stringify(user));
+  const cache = readCache();
+  applyDoc(cache.doc);
+  await pullAndMerge();
+}
+
+// ---------- Abgleich ----------
+function readCache() {
+  try { return JSON.parse(localStorage.getItem(CLOUD_PREFIX + user.id)) || { doc: emptyDoc(), savedAt: null, dirty: false }; }
+  catch { return { doc: emptyDoc(), savedAt: null, dirty: false }; }
+}
+function writeCache(doc, dirty) {
+  localStorage.setItem(CLOUD_PREFIX + user.id, JSON.stringify({ doc, savedAt: new Date().toISOString(), dirty }));
+}
+function toDoc() {
+  const d = state.data[user.id] || { plan: null, sessions: [], custom: [] };
+  const p = state.profiles[0];
+  return { profile: p ? { name: p.name, color: p.color } : null, plan: d.plan, sessions: d.sessions, custom: d.custom };
+}
+function applyDoc(doc) {
+  doc = Object.assign(emptyDoc(), doc || {});
+  state = {
+    profiles: doc.profile ? [{ id: user.id, name: doc.profile.name, color: doc.profile.color }] : [],
+    active: doc.profile ? user.id : null,
+    data: { [user.id]: { plan: doc.plan, sessions: doc.sessions || [], custom: doc.custom || [] } },
+  };
+}
+
+async function pullAndMerge() {
+  const local = readCache();
+  try {
+    const { data, error } = await client.from(TABLE).select('data, updated_at').eq('user_id', user.id).maybeSingle();
+    if (error) throw error;
+    const localNewer = local.dirty && (!data || new Date(local.savedAt) > new Date(data.updated_at));
+    if (data && !localNewer) {
+      applyDoc(data.data);
+      writeCache(data.data, false);
+      setSync('ok');
+    } else {
+      applyDoc(local.doc);
+      await push();
+    }
+  } catch {
+    setSync('offline');
+  }
+}
+
+async function push() {
+  if (!client || !user) return;
+  const doc = toDoc();
+  try {
+    const { error } = await client.from(TABLE).upsert({ user_id: user.id, data: doc, updated_at: new Date().toISOString() });
+    if (error) throw error;
+    writeCache(doc, false);
+    setSync('ok');
+  } catch {
+    setSync(navigator.onLine ? 'error' : 'offline');
+  }
+}
+
+async function flush() {
+  if (!cloudEnabled || !user) return;
+  clearTimeout(pushTimer);
+  if (readCache().dirty) await push();
+}
+
+// Beim Zurückkehren in die App: neue Daten von anderen Geräten holen
+async function refresh() {
+  if (!client || !user) return;
+  if (readCache().dirty) { await push(); return; }
+  if (activeSession()) return; // laufendes Training nicht überschreiben
+  const before = JSON.stringify(toDoc());
+  await pullAndMerge();
+  if (JSON.stringify(toDoc()) !== before) listeners.forEach(fn => fn());
+}
+
+function save() {
+  if (!cloudEnabled) {
+    localStorage.setItem(LOCAL_KEY, JSON.stringify(state));
+    return;
+  }
+  writeCache(toDoc(), true);
+  setSync('pending');
+  clearTimeout(pushTimer);
+  pushTimer = setTimeout(push, 800);
+}
+
+// ---------- Profile ----------
+export function profiles() { return state.profiles; }
+export function activeProfile() { return state.profiles.find(p => p.id === state.active) || null; }
+export function addProfile(name, color) {
+  if (cloudEnabled) {
+    // Im Cloud-Modus gehört genau ein Profil zum Konto
+    state.profiles = [{ id: user.id, name, color }];
+    state.active = user.id;
+    state.data[user.id] ||= { plan: null, sessions: [], custom: [] };
+    save();
+    return state.profiles[0];
+  }
+  const p = { id: uid(), name, color };
+  state.profiles.push(p);
+  state.data[p.id] = { plan: null, sessions: [], custom: [] };
+  state.active = p.id;
+  save();
+  return p;
+}
+export function setActive(id) { state.active = id; save(); }
+
+function me() {
+  const d = state.data[state.active];
+  if (!d) throw new Error('Kein Profil aktiv');
+  return d;
+}
+
+// ---------- Plan ----------
+export function plan() { return me().plan; }
+export function setPlan(p) { me().plan = p; save(); }
+
+// ---------- Eigene Übungen ----------
+export function customExercises() { return state.active ? me().custom : []; }
+export function addCustomExercise(ex) { me().custom.push(ex); save(); }
+
+// ---------- Trainingseinheiten ----------
+export function sessions() { return me().sessions; }
+export function activeSession() { return state.active ? me().sessions.find(s => !s.finished) || null : null; }
+export function saveSession(s) {
+  const list = me().sessions;
+  const i = list.findIndex(x => x.id === s.id);
+  if (i >= 0) list[i] = s; else list.push(s);
+  save();
+}
+export function deleteSession(id) {
+  const d = me();
+  d.sessions = d.sessions.filter(s => s.id !== id);
+  save();
+}
+
+// Verlauf einer Übung (abgeschlossene Sätze), neueste zuerst.
+export function historyFor(exId, excludeSessionId) {
+  return me().sessions
+    .filter(s => s.id !== excludeSessionId)
+    .flatMap(s => s.entries.filter(e => e.exId === exId).map(e => ({
+      date: s.date, sessionId: s.id,
+      sets: e.sets.filter(x => x.done),
+    })))
+    .filter(h => h.sets.length)
+    .sort((a, b) => new Date(b.date) - new Date(a.date));
+}
+
+// ---------- Umzug lokaler Daten ins Konto ----------
+// Profile, die vor dem Login nur auf diesem Gerät gespeichert wurden.
+export function localProfiles() {
+  try {
+    const old = JSON.parse(localStorage.getItem(LOCAL_KEY));
+    return (old?.profiles || []).map(p => ({ ...p, count: old.data[p.id]?.sessions?.length || 0 }));
+  } catch { return []; }
+}
+export function adoptLocalProfile(id) {
+  const old = JSON.parse(localStorage.getItem(LOCAL_KEY));
+  const p = old.profiles.find(x => x.id === id);
+  const d = old.data[id] || {};
+  applyDoc({ profile: { name: p.name, color: p.color }, plan: d.plan, sessions: d.sessions || [], custom: d.custom || [] });
+  save();
+}
+
+// ---------- Sicherung ----------
+export function exportJson() { return JSON.stringify(cloudEnabled ? toDoc() : state, null, 2); }
+export function importJson(text) {
+  const parsed = JSON.parse(text);
+  if (cloudEnabled) {
+    // Akzeptiert eine Cloud-Sicherung oder ein Profil aus einer lokalen Sicherung
+    let doc = parsed;
+    if (Array.isArray(parsed.profiles)) {
+      const p = parsed.profiles.find(x => x.id === parsed.active) || parsed.profiles[0];
+      if (!p) throw new Error('Ungültige Datei');
+      doc = { profile: { name: p.name, color: p.color }, ...parsed.data[p.id] };
+    }
+    if (!Array.isArray(doc.sessions)) throw new Error('Ungültige Datei');
+    applyDoc(doc);
+  } else {
+    if (!parsed || !Array.isArray(parsed.profiles) || typeof parsed.data !== 'object') throw new Error('Ungültige Datei');
+    state = parsed;
+  }
+  save();
+}
