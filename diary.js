@@ -320,6 +320,95 @@ export async function buildPdf({ diary, info, from, to, name }) {
   }
   return doc.output('blob');
 }
+// ---------- Arzt-Bericht: kompakte Zusammenfassung für den Termin (A4 hoch) ----------
+export async function buildDoctorPdf({ diary, info, from, to, name }) {
+  const { jsPDF } = await import('https://cdn.jsdelivr.net/npm/jspdf@2.5.2/+esm');
+  const at = await import('https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.4/+esm');
+  const autoTable = [at.default, at.default?.default, at.autoTable].find(f => typeof f === 'function');
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  const ink = [40, 36, 30], sand = [201, 174, 134], W = 210;
+  const L = 16, R = W - 16;
+  const head = (t, y) => { doc.setFont('helvetica', 'bold'); doc.setFontSize(11.5); doc.setTextColor(...ink); doc.text(t, L, y); return y + 2.5; };
+  const next = (gap = 9) => doc.lastAutoTable.finalY + gap;
+  const plain = { theme: 'plain', styles: { fontSize: 9, cellPadding: 1.1, textColor: ink }, margin: { left: L, right: 16 } };
+  const grid = { styles: { fontSize: 8.5, cellPadding: 1.6, textColor: ink }, headStyles: { fillColor: sand, textColor: ink, fontStyle: 'bold' }, alternateRowStyles: { fillColor: [247, 244, 239] }, margin: { left: L, right: 16 } };
+
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(17); doc.setTextColor(...ink);
+  doc.text('Zyklusbericht', L, 18);
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5); doc.setTextColor(110);
+  doc.text(`${name} · Zeitraum ${deDate(from)} – ${deDate(to)} · erstellt am ${deDate(todayKey())}`, L, 24);
+
+  // Zyklen im Zeitraum (abgeschlossene)
+  const cyc = info.cycles.filter(c => c.start >= from && c.start <= to);
+  const lens = cyc.map(c => c.length);
+  const per = info.periods.filter(p => p.start >= from && p.start <= to && diffDays(p.end, todayKey()) > 1);
+  const plens = per.map(p => p.len);
+  const avg = a => a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length * 10) / 10 : null;
+  const num = v => String(v).replace('.', ',');
+  const flowDays = { leicht: 0, mittel: 0, stark: 0 };
+  Object.entries(diary).forEach(([k, d]) => { if (k >= from && k <= to && d.period) flowDays[d.period]++; });
+  const st = dayStatus(info, diary, todayKey());
+
+  let y = head('Überblick', 33);
+  autoTable(doc, { ...plain, startY: y, columnStyles: { 0: { fontStyle: 'bold', cellWidth: 62 } }, body: [
+    ['Erfasste Zyklen', lens.length ? `${lens.length}` : 'noch kein vollständiger Zyklus'],
+    ['Zykluslänge', lens.length ? `Ø ${num(avg(lens))} Tage · kürzester ${Math.min(...lens)}, längster ${Math.max(...lens)} Tage` : '–'],
+    ['Schwankung der Zykluslänge', lens.length >= 2 ? (s => `${s} ${s === 1 ? 'Tag' : 'Tage'} (längster minus kürzester Zyklus)`)(Math.max(...lens) - Math.min(...lens)) : '–'],
+    ['Periodendauer', plens.length ? `Ø ${num(avg(plens))} Tage · ${Math.min(...plens)} bis ${Math.max(...plens)} Tage` : '–'],
+    ['Blutungsstärke (Tage)', Object.values(flowDays).some(Boolean) ? Object.entries(flowDays).map(([k, n]) => `${FLOW[k]} ${n}`).join(' · ') : '–'],
+    ['Letzte Periode begann', info.lastStart ? `${deDate(info.lastStart)}${st.cycleDay ? ` · heute Zyklustag ${st.cycleDay}` : ''}` : '–'],
+    ['Nächste Periode (geschätzt)', info.nextStart ? `${deDate(info.nextStart)} (± ${info.range} Tage)${info.late ? ` · aktuell ${info.late} Tage über dem Durchschnitt` : ''}` : '–'],
+  ] });
+
+  if (cyc.length || info.lastStart) {
+    y = head('Zyklen im Einzelnen', next());
+    const rows = cyc.slice(-12).map(c => {
+      const p = info.periods.find(x => x.start === c.start);
+      const maxFlow = p ? ['stark', 'mittel', 'leicht'].find(f => p.days.some(k => diary[k]?.period === f)) : null;
+      const tags = {};
+      for (let k = c.start; diffDays(k, addDays(c.start, c.length - 1)) >= 0; k = addDays(k, 1)) normDay(diary[k]).cycleTags.forEach(t => tags[t] = (tags[t] || 0) + 1);
+      const top = Object.entries(tags).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([t, n]) => `${t} (${n} T.)`).join(', ');
+      return [deDate(c.start), `${c.length}`, `${c.periodLen}`, maxFlow ? FLOW[maxFlow] : '–', top || '–'];
+    });
+    if (info.lastStart && info.lastStart <= to) { const p = info.periods[info.periods.length - 1]; rows.push([deDate(info.lastStart), 'läuft', `${p.len}`, '', '']); }
+    autoTable(doc, { ...grid, startY: y, head: [['Beginn', 'Länge (Tage)', 'Periode (Tage)', 'Stärkster Tag', 'Häufigste Beschwerden im Zyklus']], body: rows,
+      columnStyles: { 0: { cellWidth: 24 }, 1: { cellWidth: 22, halign: 'center' }, 2: { cellWidth: 24, halign: 'center' }, 3: { cellWidth: 24 } } });
+  }
+
+  const a = analyze(inRange(diary, from, to), info);
+  const cycTags = Object.entries(a.cycleCount).sort((x, z) => z[1] - x[1]).slice(0, 8);
+  if (cycTags.length) {
+    y = head('Häufigste Beschwerden', next());
+    autoTable(doc, { ...grid, startY: y, head: [['Beschwerde', 'Tage', 'Meist in der Phase']], columnStyles: { 1: { cellWidth: 18, halign: 'center' } },
+      body: cycTags.map(([t, n]) => {
+        const ph = a.byPhase[t] || {}; const tot = Object.values(ph).reduce((s, v) => s + v, 0);
+        const top = PHASES.filter(p => ph[p]).sort((p, q) => ph[q] - ph[p])[0];
+        return [t, `${n}`, top ? `${top} (${Math.round(ph[top] / tot * 100)} %)` : '–'];
+      }) });
+  }
+
+  if (a.foods.length) {
+    y = head('Mögliche Auslöser beim Essen', next());
+    autoTable(doc, { ...grid, startY: y, head: [['Beschwerde', 'Lebensmittel', 'Danach Beschwerden']],
+      body: a.foods.flatMap(f => f.hits.slice(0, 2).map(h => [f.complaint, h.w, `${h.c} von ${h.n} Mahlzeiten (sonst ${Math.round(f.base * 100)} %)`])) });
+  }
+
+  // Platz für eigene Notizen
+  y = next(10);
+  if (y > 250) { doc.addPage(); y = 20; }
+  head('Fragen und Notizen für den Termin', y);
+  doc.setDrawColor(215, 208, 196);
+  for (let ly = y + 9; ly < Math.min(y + 48, 280); ly += 8) doc.line(L, ly, R, ly);
+
+  const pages = doc.getNumberOfPages();
+  for (let i = 1; i <= pages; i++) {
+    doc.setPage(i); doc.setFont('helvetica', 'normal'); doc.setFontSize(7.5); doc.setTextColor(140);
+    doc.text('Eigene Aufzeichnungen aus der App Gymlog. Schätzungen – keine Verhütungsmethode und kein ärztlicher Befund.', L, 290);
+    if (pages > 1) doc.text(`Seite ${i} von ${pages}`, R, 290, { align: 'right' });
+  }
+  return doc.output('blob');
+}
+
 // ---------- Tagesform (Schlaf, Energie, Stimmung) ----------
 export const ENERGY = ['sehr müde', 'müde', 'normal', 'fit', 'topfit'];
 export const MOOD = ['schlecht', 'gedrückt', 'okay', 'gut', 'sehr gut'];

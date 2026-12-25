@@ -1,6 +1,6 @@
 import { EXERCISES, OUTDOOR, GROUPS, MUSCLES, musclesOf } from './exercises.js';
 import { pictoSvg } from './pictograms.js';
-import { FLOW, CYCLE_COMPLAINTS, MEAL_COMPLAINTS, MEALS, normDay, hasEntry, PHASES, keyOf, parseKey, addDays, diffDays, todayKey, cycleInfo, dayStatus, analyze, rangeOf, buildXlsx, buildPdf, mealSuggestions, ENERGY, MOOD, trainingByPhase, checkByPhase, sleepEffect, recentChecks } from './diary.js';
+import { FLOW, CYCLE_COMPLAINTS, MEAL_COMPLAINTS, MEALS, normDay, hasEntry, PHASES, keyOf, parseKey, addDays, diffDays, todayKey, cycleInfo, dayStatus, analyze, rangeOf, buildXlsx, buildPdf, buildDoctorPdf, mealSuggestions, ENERGY, MOOD, trainingByPhase, checkByPhase, sleepEffect, recentChecks } from './diary.js';
 import { GOALS, LEVELS, WEEKDAYS, generatePlan, recommend, exerciseTargets, fmtKg, e1rm, exerciseById, plateau } from './coach.js';
 import * as db from './store.js';
 
@@ -195,6 +195,7 @@ function profileSheet() {
       <button class="toggle-row" id="tcheck" aria-pressed="${checkEnabled()}"><span><b>Tagesform</b><span class="small muted" style="display:block">Schlaf, Energie und Stimmung – kurzer Check auf Home</span></span><span class="switch ${checkEnabled() ? 'on' : ''}"></span></button>
       <button class="toggle-row" id="tabOrderBtn"><span><b>Leiste unten anordnen</b><span class="small muted" style="display:block">Reihenfolge der Reiter selbst festlegen</span></span><span class="muted">›</span></button></div>
     </div>
+    ${cloud ? `<div class="section"><p class="eyebrow">Partner</p><div id="ptSettings">${partnerSettingsHtml()}</div></div>` : ''}
     <div class="section"><p class="eyebrow">Daten</p>
       <div class="row"><button class="btn btn-sm btn-ghost" id="exp">Sicherung herunterladen</button><label class="btn btn-sm btn-ghost">Sicherung laden<input type="file" id="imp" accept="application/json" hidden></label></div>
       <p class="small muted" id="bkInfo" style="margin:10px 0 0">${(() => { const d = daysSince(db.setting('lastBackup')); return d === null ? 'Noch keine Sicherung erstellt' : `Letzte Sicherung: ${d === 0 ? 'heute' : d === 1 ? 'gestern' : `vor ${d} Tagen`}`; })()}</p>
@@ -210,7 +211,7 @@ function profileSheet() {
     $('#tabOrderBtn', body).onclick = tabOrderSheet;
     $('#tcheck', body).onclick =() => { const on = !checkEnabled(); db.setSetting('check', on); closeSheet(); toast(on ? 'Tagesform aktiviert' : 'Tagesform ausgeblendet'); route(); };
     $('#tmeals', body).onclick = () => { const on = !mealsEnabled(); db.setSetting('meals', on); closeSheet(); toast(on ? 'Essen aktiviert – neuer Reiter unten' : 'Essen ausgeblendet (Daten bleiben erhalten)'); route(); };
-    if (cloud) bindData(body); else bindProfiles(body);
+    if (cloud) { bindData(body); bindPartnerSettings(body); refreshPartner(true).then(() => { const el = $('#ptSettings', body); if (el && !$('#sheet').hidden) { el.innerHTML = partnerSettingsHtml(); bindPartnerSettings(body); } }); } else bindProfiles(body);
   });
 }
 
@@ -294,6 +295,7 @@ function renderHome() {
     ${checkEnabled() ? checkHomeCard() : ''}
     ${db.setting('diary') ? cycleHomeCard() : ''}
     ${mealsEnabled() ? mealHomeCard() : ''}
+    <div id="partnerSlot">${partnerCardHtml()}</div>
     <div class="section"><div class="section-head"><h2 class="h-display h-md">Erholung</h2></div>${recoveryCard(!sessions.length)}</div>
     <div class="section">
       <div class="section-head"><h2 class="h-display h-md">Diese Woche</h2><a class="small muted" href="#/plan">Plan ›</a></div>
@@ -314,6 +316,7 @@ function renderHome() {
   $$('[data-sid]').forEach(b => b.onclick = () => sessionSheet(b.dataset.sid));
   bindRecovery(view);
   bindBackupCard();
+  bindPartnerCard(view); refreshPartner();
   $('#outStart')?.addEventListener('click', () => outdoorSheet());
   $$('[data-meal-go]').forEach(b => b.onclick = ev => { ev.preventDefault(); mealDay = null; mealTab = 'tag'; mealFocus = b.dataset.mealGo || null; go('essen'); });
   $$('[data-qf]').forEach(b => b.onclick = () => {
@@ -1117,6 +1120,200 @@ function outdoorSheet(id = null) {
   });
 }
 
+// ---------- Partner: Paar-Ansicht und Zyklusphase ----------
+// Nur im Cloud-Modus. Geteilt wird eine kleine Zusammenfassung (buildShared), nie das ganze Tagebuch.
+const PARTNER_KEY = 'gymlog.partner';
+let partnerCache = (() => { try { return JSON.parse(localStorage.getItem(PARTNER_KEY)) || {}; } catch { return {}; } })();
+let publishTimer = null, partnerBusy = false;
+const partnerAvailable = () => db.cloudEnabled && !!db.currentUser();
+function partnerState() {
+  const u = db.currentUser()?.id;
+  if (partnerCache.uid !== u) partnerCache = { uid: u };
+  return partnerCache;
+}
+const savePartnerCache = () => localStorage.setItem(PARTNER_KEY, JSON.stringify(partnerCache));
+const isPaired = () => partnerAvailable() && !!partnerState().paired;
+const PARTNER_ERR = {
+  setup: 'Die Partner-Funktion ist in Supabase noch nicht eingerichtet. Führe einmal setup-partner.sql aus.',
+  invalid_code: 'Der Code stimmt nicht oder ist abgelaufen.',
+  own_code: 'Das ist dein eigener Code – gib ihn der anderen Person.',
+  already_paired: 'Du bist bereits mit jemandem verbunden.',
+  offline: 'Keine Verbindung. Prüfe dein Internet.',
+};
+const partnerErr = e => PARTNER_ERR[e?.message] || 'Das hat nicht geklappt. Bitte erneut versuchen.';
+const PHASE_COLOR = { 'Menstruation': 'var(--hot)', 'Follikelphase': 'var(--lime)', 'Fruchtbare Tage': 'var(--ok)', 'Lutealphase': 'var(--warn)' };
+const PHASE_TIP = {
+  'Menstruation': 'Oft weniger Energie und Krämpfe – Wärme und ein ruhiger Abend tun gut.',
+  'Follikelphase': 'Meist viel Energie – gute Zeit für gemeinsame Aktivitäten.',
+  'Fruchtbare Tage': 'Rund um den Eisprung fühlen sich viele besonders fit.',
+  'Lutealphase': 'Vor der Periode oft mehr Müdigkeit, Heißhunger oder Gereiztheit.',
+};
+
+function buildShared() {
+  const p = db.activeProfile(); if (!p) return null;
+  const since = Date.now() - 14 * 86400000;
+  const shareTr = db.setting('shareTrainings') !== false;
+  const trainings = !shareTr ? [] : db.sessions().filter(s => s.finished && new Date(s.date).getTime() >= since)
+    .sort((a, b) => new Date(b.date) - new Date(a.date)).slice(0, 10).map(s => ({
+      id: s.id, date: s.date, name: sessionName(s), min: sessionMinutes(s),
+      ex: s.entries.slice(0, 3).map(e => e.exId), names: s.entries.slice(0, 4).map(e => ex(e.exId)?.name).filter(Boolean),
+      ...(s.outdoor ? { outdoor: outdoorSummary(s) } : { n: s.entries.length, sets: s.entries.reduce((a, e) => a + e.sets.filter(isWork).length, 0) }),
+    }));
+  let cycle = null;
+  if (db.setting('diary') && db.setting('shareCycle') === true) {
+    const diary = db.diary(), info = cycleInfo(diary);
+    if (info.hasData) {
+      // Phasen für die nächsten 14 Tage, damit die Anzeige auch stimmt, wenn die App ein paar Tage zu bleibt
+      const t = todayKey();
+      const days = Array.from({ length: 14 }, (_, i) => { const k = addDays(t, i); const st = dayStatus(info, diary, k); return { k, phase: st.phase || null, day: st.cycleDay || null, period: !!st.flow }; });
+      cycle = { asOf: t, nextStart: info.nextStart, days };
+    }
+  }
+  const cut = Date.now() - 30 * 86400000;
+  const kudos = Object.fromEntries(Object.entries(db.setting('kudos') || {}).filter(([, t]) => new Date(t).getTime() >= cut));
+  return { v: 1, name: p.name, color: p.color, shareTrainings: shareTr, trainings, cycle, kudos };
+}
+async function publishNow() {
+  if (!isPaired()) return;
+  const data = buildShared(); if (data) await db.publishShared(data);
+}
+function schedulePublish() { if (!isPaired()) return; clearTimeout(publishTimer); publishTimer = setTimeout(publishNow, 2500); }
+
+async function refreshPartner(force = false) {
+  if (!partnerAvailable() || partnerBusy) return;
+  const ps = partnerState();
+  if (!force && Date.now() - (ps.checkedAt || 0) < 60000) return;
+  partnerBusy = true; ps.checkedAt = Date.now();
+  const before = JSON.stringify([ps.paired, ps.data, ps.setupMissing]);
+  try {
+    const st = await db.pairStatus();
+    ps.paired = !!st?.paired; ps.setupMissing = false;
+    if (ps.paired) { await publishNow(); ps.data = await db.fetchPartner(); } else ps.data = null;
+  } catch (e) { if (e.message === 'setup') ps.setupMissing = true; }
+  partnerBusy = false; savePartnerCache();
+  if (JSON.stringify([ps.paired, ps.data, ps.setupMissing]) !== before) updatePartnerUi();
+}
+function updatePartnerUi() {
+  const slot = $('#partnerSlot');
+  if (slot) { slot.innerHTML = partnerCardHtml(); bindPartnerCard(slot); }
+}
+
+const relDay = iso => { const k = keyOf(new Date(iso)); const d = diffDays(k, todayKey()); return d === 0 ? 'Heute' : d === 1 ? 'Gestern' : d < 7 ? WEEKDAYS_LONG[todayIdx(new Date(iso))] : fmtDate(iso); };
+const WEEKDAYS_LONG = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
+
+function partnerCycleHtml(c) {
+  const t = c?.days?.find(x => x.k === todayKey());
+  if (!t?.phase) return '';
+  const nextIn = c.nextStart ? diffDays(todayKey(), c.nextStart) : null;
+  const when = t.period ? 'Periode' : nextIn > 0 && nextIn <= 10 ? `Periode in ca. ${nextIn} ${nextIn === 1 ? 'Tag' : 'Tagen'}` : nextIn === 0 ? 'Periode etwa heute erwartet' : '';
+  return `<div class="pt-cycle"><span class="rdot" style="background:${PHASE_COLOR[t.phase]}"></span><div><b>${t.phase}</b>${t.day ? ` <span class="muted">· Zyklustag ${t.day}</span>` : ''}${when ? `<span class="small" style="display:block">${when}</span>` : ''}<span class="small muted" style="display:block">${PHASE_TIP[t.phase]}</span></div></div>`;
+}
+function partnerTrainingRow(t, kudos) {
+  const details = t.outdoor || [t.min ? `${t.min} min` : '', t.n ? `${t.n} Übungen` : ''].filter(Boolean).join(' · ');
+  return `<div class="pt-row"><span class="thumbs">${(t.ex || []).slice(0, 1).map(id => img(ex(id) || { id })).join('')}</span>
+    <div class="pt-txt"><b>${esc(t.name)}</b><span class="small muted" style="display:block">${relDay(t.date)}${details ? ` · ${esc(details)}` : ''}</span>${!t.outdoor && t.names?.length ? `<span class="small muted ellipsis" style="display:block">${esc(t.names.join(', '))}</span>` : ''}</div>
+    <button class="kudo ${kudos[t.id] ? 'on' : ''}" data-kudo="${esc(t.id)}" aria-label="Daumen hoch" aria-pressed="${!!kudos[t.id]}">👍</button></div>`;
+}
+function partnerCardHtml() {
+  if (!isPaired()) return '';
+  const d = partnerState().data;
+  const name = d?.name || 'Partner';
+  const kudos = db.setting('kudos') || {};
+  const tr = d?.trainings || [];
+  // 👍 der anderen Person für meine Trainings der letzten 7 Tage
+  const mine = db.sessions().filter(s => d?.kudos?.[s.id] && Date.now() - new Date(s.date) < 7 * 86400000).sort((a, b) => new Date(b.date) - new Date(a.date));
+  return `<div class="section"><div class="section-head"><h2 class="h-display h-md">${esc(name)}</h2>${tr.length > 3 ? '<button class="small muted" id="ptAll">Alle ›</button>' : ''}</div>
+    <div class="card partner-card">
+      ${!d ? '<p class="small muted" style="margin:0">Verbunden. Sobald die andere Person die App öffnet, erscheinen hier ihre Trainings.</p>' : ''}
+      ${d ? partnerCycleHtml(d.cycle) : ''}
+      ${d ? (tr.length ? tr.slice(0, 3).map(t => partnerTrainingRow(t, kudos)).join('') : `<p class="small muted" style="margin:0">${d.shareTrainings === false ? 'Teilt gerade keine Trainings.' : 'Kein Training in den letzten zwei Wochen.'}</p>`) : ''}
+      ${mine.length ? `<p class="small pt-got">👍 von ${esc(name)} für ${mine.length === 1 ? `dein Training (${relDay(mine[0].date)})` : `${mine.length} deiner Trainings`}</p>` : ''}
+    </div></div>`;
+}
+function toggleKudo(id, btn) {
+  const k = { ...(db.setting('kudos') || {}) };
+  if (k[id]) delete k[id]; else k[id] = new Date().toISOString();
+  db.setSetting('kudos', k);
+  $$(`[data-kudo="${CSS.escape(id)}"]`).forEach(b => { b.classList.toggle('on', !!k[id]); b.setAttribute('aria-pressed', !!k[id]); });
+  if (k[id]) { btn.classList.add('pop'); setTimeout(() => btn.classList.remove('pop'), 400); }
+}
+function bindPartnerCard(root = document) {
+  $$('[data-kudo]', root).forEach(b => b.onclick = () => toggleKudo(b.dataset.kudo, b));
+  $('#ptAll', root)?.addEventListener('click', partnerListSheet);
+}
+function partnerListSheet() {
+  const d = partnerState().data; const kudos = db.setting('kudos') || {};
+  openSheet(`<div class="sheet-grip"></div>
+    <div class="row between" style="margin-bottom:10px"><h2 class="h-display h-lg" style="margin:0">${esc(d?.name || 'Partner')}</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    <p class="small muted" style="margin:0 0 8px">Trainings der letzten zwei Wochen</p>
+    <div class="partner-card">${(d?.trainings || []).map(t => partnerTrainingRow(t, kudos)).join('')}</div>`, body => bindPartnerCard(body));
+}
+
+function partnerSettingsHtml() {
+  const ps = partnerState();
+  if (ps.setupMissing) return `<p class="small muted" style="margin:0 0 10px">${PARTNER_ERR.setup}</p><button class="btn btn-sm btn-ghost" id="ptConnect">Erneut prüfen</button>`;
+  if (!ps.paired) return `<button class="toggle-row" id="ptConnect"><span><b>Mit Partner verbinden</b><span class="small muted" style="display:block">Trainings gegenseitig sehen und 👍 geben – auf Wunsch auch die Zyklusphase</span></span><span class="muted">›</span></button>`;
+  const name = ps.data?.name;
+  const tr = db.setting('shareTrainings') !== false, cy = db.setting('shareCycle') === true;
+  return `<p class="small" style="margin:0 0 8px">Verbunden${name ? ` mit <b>${esc(name)}</b>` : ''}</p>
+    <button class="toggle-row" id="ptShareTr" aria-pressed="${tr}"><span><b>Meine Trainings teilen</b><span class="small muted" style="display:block">Name, Dauer und Übungen der letzten zwei Wochen – keine Gewichte</span></span><span class="switch ${tr ? 'on' : ''}"></span></button>
+    ${db.setting('diary') ? `<button class="toggle-row" id="ptShareCy" aria-pressed="${cy}"><span><b>Zyklusphase teilen</b><span class="small muted" style="display:block">Nur Phase, Zyklustag und wann die nächste Periode erwartet wird – keine Einträge oder Beschwerden</span></span><span class="switch ${cy ? 'on' : ''}"></span></button>` : ''}
+    <button class="btn btn-sm btn-ghost" id="ptUnpair" style="margin-top:10px">Verbindung trennen</button>`;
+}
+function bindPartnerSettings(body) {
+  const rerender = () => { const el = $('#ptSettings', body); if (el) { el.innerHTML = partnerSettingsHtml(); bindPartnerSettings(body); } };
+  $('#ptConnect', body)?.addEventListener('click', () => { partnerState().setupMissing ? refreshPartner(true).then(rerender) : pairSheet(); });
+  const toggle = (id, key, def) => $(id, body)?.addEventListener('click', () => {
+    const cur = def ? db.setting(key) !== false : db.setting(key) === true;
+    db.setSetting(key, !cur); rerender(); publishNow();
+    if (key === 'shareCycle') toast(!cur ? 'Zyklusphase wird geteilt' : 'Zyklusphase wird nicht mehr geteilt');
+  });
+  toggle('#ptShareTr', 'shareTrainings', true);
+  toggle('#ptShareCy', 'shareCycle', false);
+  $('#ptUnpair', body)?.addEventListener('click', async () => {
+    if (!confirm('Verbindung trennen? Ihr seht danach gegenseitig nichts mehr. Eure eigenen Daten bleiben erhalten.')) return;
+    try { await db.unpair(); const ps = partnerState(); ps.paired = false; ps.data = null; savePartnerCache(); db.forgetShared(); rerender(); toast('Verbindung getrennt'); }
+    catch (e) { toast(partnerErr(e)); }
+  });
+}
+function pairSheet() {
+  const fmtCode = c => c ? `${c.slice(0, 4)} ${c.slice(4)}` : '';
+  openSheet(`<div class="sheet-grip"></div>
+    <div class="row between" style="margin-bottom:8px"><h2 class="h-display h-lg" style="margin:0">Mit Partner verbinden</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    <p class="small muted" style="margin:0 0 14px">Eine Person erstellt einen Code, die andere gibt ihn in ihrer App ein. Danach entscheidet jede selbst, was sie teilt.</p>
+    <div class="card"><p class="eyebrow">Code erstellen</p><div id="pcBox"><button class="btn btn-lime btn-block" id="pcMake">Code erstellen</button></div></div>
+    <p class="small muted" style="text-align:center;margin:12px 0">oder</p>
+    <div class="card"><p class="eyebrow">Code eingeben</p>
+      <input class="input pair-input" id="pcIn" maxlength="9" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="AB12 CD34" aria-label="Code der anderen Person">
+      <button class="btn btn-ghost btn-block" id="pcJoin" style="margin-top:10px">Verbinden</button></div>
+    <p class="small" id="pcErr" style="color:var(--hot);min-height:1.2em;margin:10px 0 0"></p>`, body => {
+    const err = t => $('#pcErr', body).textContent = t || '';
+    const showCode = (c, exp) => {
+      $('#pcBox', body).innerHTML = `<div class="pair-code">${fmtCode(c)}</div><p class="small muted" style="margin:4px 0 10px;text-align:center">gilt bis ${new Date(exp || Date.now() + 864e5).toLocaleString('de-DE', { weekday: 'short', hour: '2-digit', minute: '2-digit' })} Uhr</p>
+        <div class="row" style="gap:8px"><button class="btn btn-sm btn-ghost" id="pcShare" style="flex:1">Code senden</button><button class="btn btn-sm btn-ghost" id="pcDone" style="flex:1">Ist verbunden</button></div>`;
+      $('#pcShare', body).onclick = async () => {
+        const text = `Verbinde dich mit mir in Gymlog: Profil → Mit Partner verbinden → Code ${fmtCode(c)}`;
+        try { if (navigator.share) await navigator.share({ text }); else { await navigator.clipboard.writeText(text); toast('Text kopiert'); } } catch {}
+      };
+      $('#pcDone', body).onclick = async () => { await refreshPartner(true); if (isPaired()) { closeSheet(); toast('Verbunden'); route(); } else err('Noch nicht verbunden – die andere Person muss den Code eingeben.'); };
+    };
+    db.pairStatus().then(st => { if (st?.paired) { closeSheet(); refreshPartner(true); } else if (st?.code) showCode(st.code, st.expires); })
+      .catch(e => { if (e.message === 'setup') err(PARTNER_ERR.setup); });
+    $('#pcMake', body).onclick = async e => {
+      const btn = e.currentTarget; btn.disabled = true; err();
+      try { showCode(await db.pairCreate()); } catch (x) { err(partnerErr(x)); btn.disabled = false; }
+    };
+    $('#pcIn', body).oninput = e => { err(); const v = e.target.value.toUpperCase().replace(/[^0-9A-Z]/g, '').slice(0, 8); e.target.value = v.length > 4 ? `${v.slice(0, 4)} ${v.slice(4)}` : v; };
+    $('#pcJoin', body).onclick = async e => {
+      const code = $('#pcIn', body).value.replace(/\s/g, '');
+      if (code.length !== 8) { err('Der Code hat 8 Zeichen.'); return; }
+      const btn = e.currentTarget; btn.disabled = true; err();
+      try { await db.pairJoin(code); await refreshPartner(true); closeSheet(); toast('Verbunden'); route(); }
+      catch (x) { err(partnerErr(x)); btn.disabled = false; }
+    };
+  });
+}
+
 function renderFortschritt() {
   const sessions = db.sessions().filter(s => s.finished);
   const tabs = [['trainings', 'Trainings'], ['statistik', 'Statistik'], ['koerper', 'Körper']];
@@ -1203,7 +1400,7 @@ function renderTrainings(sessions, seg) {
           const sets = s.entries.reduce((a, e) => a + e.sets.filter(isWork).length, 0);
           return `<button class="session-card" data-sid="${s.id}">
             <span class="cal"><span>${WEEKDAYS[todayIdx(d)]}</span><b>${d.getDate()}</b></span>
-            <span><span class="sn">${esc(sessionName(s))}</span><span class="small muted">${s.outdoor ? outdoorSummary(s) : `${mins ? `${mins} min · ` : ''}${s.entries.length} Übungen · ${sets} Sätze`}</span></span>
+            <span><span class="sn">${esc(sessionName(s))}</span><span class="small muted">${s.outdoor ? outdoorSummary(s) : `${mins ? `${mins} min · ` : ''}${s.entries.length} Übungen · ${sets} Sätze`}${partnerState().data?.kudos?.[s.id] && isPaired() ? `<span class="kudo-badge">👍 ${esc(partnerState().data.name || '')}</span>` : ''}</span></span>
             <span class="thumbs">${s.entries.slice(0, 3).map(e => img(ex(e.exId))).join('')}</span>
           </button>`;
         }).join('')}</div>
@@ -1313,6 +1510,7 @@ function bindExport(rerender) {
   $$('[data-range]').forEach(b => b.onclick = () => { exportMonths = Number(b.dataset.range); rerender(); });
   $('#xlsx')?.addEventListener('click', e => runExport(e.currentTarget, 'xlsx'));
   $('#pdf')?.addEventListener('click', e => runExport(e.currentTarget, 'pdf'));
+  $('#docpdf')?.addEventListener('click', e => runExport(e.currentTarget, 'doc'));
 }
 
 // ---------- Essen (eigener Reiter) ----------
@@ -1512,10 +1710,12 @@ function diaryExportView(diary) {
     <div class="stack section">
       <button class="btn btn-lime btn-block" id="xlsx" ${n ? '' : 'disabled'}>${ICON.list} Als Excel exportieren</button>
       <button class="btn btn-ghost btn-block" id="pdf" ${n ? '' : 'disabled'}>${ICON.list} Als PDF exportieren</button>
+      <button class="btn btn-ghost btn-block" id="docpdf" ${cycleInfo(diary).hasData ? '' : 'disabled'}>${ICON.list} Arzt-Bericht (PDF)</button>
     </div>
     <div class="card section small">
       <p style="margin:0 0 6px"><b>Excel</b> – vier Blätter: <i>Tagebuch</i> (ein Tag pro Zeile), <i>Mahlzeiten</i> (jede Mahlzeit mit ihren Beschwerden in einer Zeile – ideal zum Filtern nach Lebensmitteln), <i>Zyklen</i> und <i>Auswertung</i>. Ideal zum eigenen Filtern und Sortieren.</p>
       <p style="margin:0"><b>PDF</b> – übersichtlicher Bericht zum Ansehen, Ausdrucken oder für die Frauenärztin: Zusammenfassung, Tabelle aller Einträge und Auswertung.</p>
+      <p style="margin:6px 0 0"><b>Arzt-Bericht</b> – kompakt auf etwa einer Seite für den Termin: Zykluslängen und Schwankung, Periodendauer und Stärke, jeder Zyklus einzeln, häufigste Beschwerden mit Phase, mögliche Auslöser beim Essen und Platz für eigene Fragen.</p>
     </div>
     <p class="tiny-hint">Die Datei wird auf deinem Gerät erstellt. Auf dem iPhone öffnet sich danach das Teilen-Menü (z. B. „In Dateien sichern“).</p>`;
 }
@@ -1526,8 +1726,8 @@ async function runExport(btn, kind) {
   const label = btn.innerHTML; btn.disabled = true; btn.textContent = 'Wird erstellt …';
   try {
     const args = { diary, info, from, to, name: db.activeProfile().name };
-    const blob = kind === 'xlsx' ? await buildXlsx(args) : await buildPdf(args);
-    await saveBlob(blob, `Tagebuch_${from}_bis_${to}.${kind}`);
+    const blob = kind === 'xlsx' ? await buildXlsx(args) : kind === 'doc' ? await buildDoctorPdf(args) : await buildPdf(args);
+    await saveBlob(blob, kind === 'doc' ? `Zyklusbericht_${from}_bis_${to}.pdf` : `Tagebuch_${from}_bis_${to}.${kind}`);
   } catch (e) {
     console.error(e); toast('Export fehlgeschlagen – bitte mit Internet erneut versuchen');
   } finally { btn.disabled = false; btn.innerHTML = label; }
@@ -1978,6 +2178,8 @@ if (location.hash !== '#/home') history.replaceState(null, '', '#/home');
 view.innerHTML = '<div class="empty muted">Lädt …</div>';
 const boot = await db.init();
 needsLogin = boot.needsLogin;
+db.onSaved(schedulePublish);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && route.last === 'home') refreshPartner(); });
 db.onChange(() => { if ($('#sheet').hidden && route.last !== 'training' && !document.activeElement?.matches('textarea, input')) route(); });
 db.onSync(updateSyncDot);
 route();

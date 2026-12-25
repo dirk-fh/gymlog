@@ -169,6 +169,7 @@ function save() {
   setSync('pending');
   clearTimeout(pushTimer);
   pushTimer = setTimeout(push, 800);
+  saveListeners.forEach(fn => fn());
 }
 
 // ---------- Profile ----------
@@ -279,6 +280,46 @@ export function adoptLocalProfile(id) {
   const d = old.data[id] || {};
   applyDoc({ profile: { name: p.name, color: p.color }, plan: d.plan, sessions: d.sessions || [], custom: d.custom || [], notes: d.notes || {}, body: d.body || [], diary: d.diary || {}, settings: d.settings || {} });
   save();
+}
+
+// ---------- Partner (nur Cloud-Modus, braucht setup-partner.sql) ----------
+// Geteilt wird nur eine Zusammenfassung in gymlog_shared, die die App selbst zusammenstellt.
+const SHARED_TABLE = 'gymlog_shared';
+const saveListeners = new Set();
+export function onSaved(fn) { saveListeners.add(fn); }
+function partnerError(error) {
+  const m = error?.message || '';
+  if (/gymlog_|schema cache|does not exist|PGRST20/i.test(m) && !/already_paired|invalid_code|own_code/.test(m)) return new Error('setup');
+  for (const k of ['already_paired', 'invalid_code', 'own_code']) if (m.includes(k)) return new Error(k);
+  if (/fetch|network/i.test(m) || !navigator.onLine) return new Error('offline');
+  return new Error(m || 'error');
+}
+async function rpc(name, args) {
+  if (!client || !user) throw new Error('offline');
+  let res; try { res = await client.rpc(name, args); } catch { throw new Error('offline'); }
+  if (res.error) throw partnerError(res.error);
+  return res.data;
+}
+export const pairStatus = () => rpc('gymlog_pair_status');
+export const pairCreate = () => rpc('gymlog_pair_create');
+export const pairJoin = code => rpc('gymlog_pair_join', { p_code: code });
+export const unpair = () => rpc('gymlog_unpair');
+export async function publishShared(data) {
+  if (!client || !user) return false;
+  const key = 'gymlog.sharedSent.' + user.id, json = JSON.stringify(data);
+  if (localStorage.getItem(key) === json) return true;
+  const { error } = await client.from(SHARED_TABLE).upsert({ user_id: user.id, data, updated_at: new Date().toISOString() });
+  if (error) return false;
+  localStorage.setItem(key, json);
+  return true;
+}
+export function forgetShared() { if (user) localStorage.removeItem('gymlog.sharedSent.' + user.id); }
+// Zusammenfassung der verbundenen Person (RLS liefert nur deren Zeile)
+export async function fetchPartner() {
+  if (!client || !user) throw new Error('offline');
+  const { data, error } = await client.from(SHARED_TABLE).select('data, updated_at').neq('user_id', user.id).maybeSingle();
+  if (error) throw partnerError(error);
+  return data ? { ...data.data, updatedAt: data.updated_at } : null;
 }
 
 // ---------- Sicherung ----------

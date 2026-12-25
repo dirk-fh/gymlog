@@ -535,3 +535,19 @@ button.meal-home-row.now .meal-lbl { color: var(--lime); }
 .out-stat { display: flex; gap: 12px; align-items: flex-start; padding: 10px 0; border-top: 1px solid var(--line); }
 .out-stat:first-of-type { border-top: 0; }
 .out-stat .pic { width: 40px; height: 40px; flex: none; }
+
+/* Partner */
+.partner-card { display: flex; flex-direction: column; gap: 2px; }
+.pt-cycle { display: flex; gap: 10px; align-items: flex-start; padding: 2px 0 12px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+.pt-cycle .rdot { margin-top: 6px; flex: none; width: 10px; height: 10px; }
+.pt-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); }
+.pt-cycle + .pt-row, .partner-card > .pt-row:first-child { border-top: 0; }
+.pt-row .thumbs .pic { width: 40px; height: 40px; }
+.pt-txt { flex: 1; min-width: 0; }
+.kudo { flex: none; width: 42px; height: 42px; border-radius: 50%; background: var(--bg); border: 1px solid var(--line); font-size: 18px; filter: grayscale(1); opacity: .6; transition: transform .15s; }
+.kudo.on { filter: none; opacity: 1; border-color: var(--lime); background: rgba(201,174,134,.14); }
+.kudo.pop { transform: scale(1.25); }
+.pt-got { margin: 8px 0 0; padding-top: 10px; border-top: 1px solid var(--line); }
+.kudo-badge { display: inline-block; margin-left: 6px; font-size: 12px; color: var(--lime); }
+.pair-code { font-family: var(--display); font-size: 34px; letter-spacing: .12em; text-align: center; padding: 6px 0; }
+.pair-input { width: 100%; text-align: center; font-size: 22px; letter-spacing: .15em; text-transform: uppercase; color: inherit; font-family: inherit; }
