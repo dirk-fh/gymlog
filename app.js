@@ -193,6 +193,7 @@ function profileSheet() {
       <div class="stack"><button class="toggle-row" id="tdiary" aria-pressed="${!!db.setting('diary')}"><span><b>Zyklus</b><span class="small muted" style="display:block">Periode, fruchtbare Tage und Zyklus-Beschwerden</span></span><span class="switch ${db.setting('diary') ? 'on' : ''}"></span></button>
       <button class="toggle-row" id="tmeals" aria-pressed="${mealsEnabled()}"><span><b>Essen</b><span class="small muted" style="display:block">Mahlzeiten und Beschwerden nach dem Essen</span></span><span class="switch ${mealsEnabled() ? 'on' : ''}"></span></button>
       <button class="toggle-row" id="tcheck" aria-pressed="${checkEnabled()}"><span><b>Tagesform</b><span class="small muted" style="display:block">Schlaf, Energie und Stimmung – kurzer Check auf Home</span></span><span class="switch ${checkEnabled() ? 'on' : ''}"></span></button>
+      <button class="toggle-row" id="homeOrderBtn"><span><b>Home anpassen</b><span class="small muted" style="display:block">Bereiche auf dem Startbildschirm sortieren und ausblenden</span></span><span class="muted">›</span></button>
       <button class="toggle-row" id="tabOrderBtn"><span><b>Leiste unten anordnen</b><span class="small muted" style="display:block">Reihenfolge der Reiter selbst festlegen</span></span><span class="muted">›</span></button></div>
     </div>
     ${cloud ? `<div class="section"><p class="eyebrow">Partner</p><div id="ptSettings">${partnerSettingsHtml()}</div></div>` : ''}
@@ -209,6 +210,7 @@ function profileSheet() {
     });
     $('#tdiary', body).onclick = () => { const meals = mealsEnabled(); const on = !db.setting('diary'); db.setSetting('diary', on); db.setSetting('meals', meals); closeSheet(); toast(on ? 'Zyklus aktiviert – neuer Reiter unten' : 'Zyklus ausgeblendet (Daten bleiben erhalten)'); route(); };
     $('#tabOrderBtn', body).onclick = tabOrderSheet;
+    $('#homeOrderBtn', body).onclick = homeOrderSheet;
     $('#tcheck', body).onclick =() => { const on = !checkEnabled(); db.setSetting('check', on); closeSheet(); toast(on ? 'Tagesform aktiviert' : 'Tagesform ausgeblendet'); route(); };
     $('#tmeals', body).onclick = () => { const on = !mealsEnabled(); db.setSetting('meals', on); closeSheet(); toast(on ? 'Essen aktiviert – neuer Reiter unten' : 'Essen ausgeblendet (Daten bleiben erhalten)'); route(); };
     if (cloud) { bindData(body); bindPartnerSettings(body); refreshPartner(true).then(() => { const el = $('#ptSettings', body); if (el && !$('#sheet').hidden) { el.innerHTML = partnerSettingsHtml(); bindPartnerSettings(body); } }); } else bindProfiles(body);
@@ -287,32 +289,38 @@ function renderHome() {
     </div>
     <button class="out-link" id="outStart"><span class="out-pics">${OUTDOOR.slice(0, 3).map(a => img(a)).join('')}</span><span><b>Training draußen eintragen</b><span class="small muted" style="display:block">Laufen, Radfahren, Schwimmen, Wandern</span></span><span class="muted">›</span></button>`;
 
-  view.innerHTML = `
-    ${topBar(`${greet},<br><span class="lime">${esc(p.name)}</span>`, fmtDateLong(new Date()))}
-    ${hero}
-    ${quick}
-    ${backupCard()}
-    ${checkEnabled() ? checkHomeCard() : ''}
-    ${db.setting('diary') ? cycleHomeCard() : ''}
-    ${mealsEnabled() ? mealHomeCard() : ''}
-    <div id="partnerSlot">${partnerCardHtml()}</div>
-    <div class="section"><div class="section-head"><h2 class="h-display h-md">Erholung</h2></div>${recoveryCard(!sessions.length)}</div>
-    <div class="section">
+  const blocks = {
+    hero: () => hero,
+    quick: () => quick,
+    check: () => checkEnabled() ? checkHomeCard() : '',
+    cycle: () => db.setting('diary') ? cycleHomeCard() : '',
+    meals: () => mealsEnabled() ? mealHomeCard() : '',
+    partner: () => `<div id="partnerSlot">${partnerCardHtml()}</div>`,
+    recovery: () => `<div class="section"><div class="section-head"><h2 class="h-display h-md">Erholung</h2></div>${recoveryCard(!sessions.length)}</div>`,
+    week: () => `<div class="section">
       <div class="section-head"><h2 class="h-display h-md">Diese Woche</h2><a class="small muted" href="#/plan">Plan ›</a></div>
       <div class="week">${WEEKDAYS.map((d, i) => {
         const date = new Date(wk); date.setDate(wk.getDate() + i);
         const done = sessions.some(s => sameDay(s.date, date));
         return `<div class="day ${plan?.week?.[i] ? 'planned' : ''} ${done ? 'done' : ''} ${i === ti ? 'today' : ''}"><div class="d">${d}</div><div class="n">${date.getDate()}</div><div class="pip"></div></div>`;
       }).join('')}</div>
-    </div>
-    <div class="section stats">
+    </div>`,
+    stats: () => `<div class="section stats">
       <div class="stat"><div class="v">${weekSessions.length}<span class="muted" style="font-size:18px">/${plannedCount || '–'}</span></div><div class="l">Einheiten</div></div>
       <div class="stat"><div class="v">${(volume / 1000).toLocaleString('de-DE', { maximumFractionDigits: 1 })}<span class="muted" style="font-size:18px"> t</span></div><div class="l">Bewegt diese Woche</div></div>
       <div class="stat"><div class="v">${sessions.length}</div><div class="l">Trainings gesamt</div></div>
-    </div>
-    ${sessions.length ? `<div class="section"><div class="section-head"><h2 class="h-display h-md">Zuletzt</h2><a class="small muted" href="#/fortschritt" id="allTrainings">Alle Trainings ›</a></div><div class="stack">
+    </div>`,
+    recent: () => sessions.length ? `<div class="section"><div class="section-head"><h2 class="h-display h-md">Zuletzt</h2><a class="small muted" href="#/fortschritt" id="allTrainings">Alle Trainings ›</a></div><div class="stack">
       ${sessions.slice(-3).reverse().map(s => `<button class="card row between" data-sid="${s.id}" style="text-align:left"><div><div style="font-weight:600">${esc(sessionName(s))}</div><div class="small muted">${fmtDate(s.date)} · ${s.entries.length} Übungen</div></div><div class="thumbs">${s.entries.slice(0, 4).map(e => img(ex(e.exId))).join('')}</div></button>`).join('')}
-    </div></div>` : ''}`;
+    </div></div>` : '',
+  };
+  const hidden = homeHidden();
+  view.innerHTML = `
+    ${topBar(`${greet},<br><span class="lime">${esc(p.name)}</span>`, fmtDateLong(new Date()))}
+    ${backupCard()}
+    ${homeOrder().filter(k => !hidden.includes(k)).map(k => blocks[k]()).join('\n')}
+    <button class="home-edit small muted" id="homeEdit">${ICON.edit} Home anpassen</button>`;
+  $('#homeEdit').onclick = homeOrderSheet;
   $$('[data-sid]').forEach(b => b.onclick = () => sessionSheet(b.dataset.sid));
   bindRecovery(view);
   bindBackupCard();
@@ -1844,6 +1852,63 @@ function tabOrderSheet() {
         db.setSetting('tabOrder', o); applyTabOrder(); draw();
       });
       $('#toReset', body).onclick = () => { db.setSetting('tabOrder', null); applyTabOrder(); draw(); };
+    });
+  };
+  draw();
+}
+
+// ---------- Home anordnen ----------
+const HOME_BLOCKS = [
+  { k: 'hero', label: 'Heutiges Training', hint: 'Plan, Start-Knopf, Ruhetag', fixed: true },
+  { k: 'quick', label: 'Schnellstart', hint: 'Freies Training, andere Einheit, draußen' },
+  { k: 'check', label: 'Tagesform', feature: () => checkEnabled() },
+  { k: 'cycle', label: 'Zyklus', feature: () => !!db.setting('diary') },
+  { k: 'meals', label: 'Essen', feature: () => mealsEnabled() },
+  { k: 'partner', label: 'Partner', feature: () => isPaired(), off: 'erscheint, sobald ihr verbunden seid' },
+  { k: 'recovery', label: 'Erholung', hint: 'Körper mit Muskeln' },
+  { k: 'week', label: 'Diese Woche', hint: 'Wochentage mit Plan' },
+  { k: 'stats', label: 'Wochenzahlen', hint: 'Einheiten, bewegtes Gewicht, gesamt' },
+  { k: 'recent', label: 'Zuletzt', hint: 'die letzten drei Trainings' },
+];
+const DEFAULT_HOME = HOME_BLOCKS.map(b => b.k);
+function homeOrder() {
+  const saved = (db.setting('homeOrder') || []).filter(k => DEFAULT_HOME.includes(k));
+  // neue Bereiche (aus späteren Versionen) an ihrer Standardstelle einfügen
+  DEFAULT_HOME.forEach((k, i) => { if (!saved.includes(k)) saved.splice(Math.min(i, saved.length), 0, k); });
+  return saved;
+}
+const homeHidden = () => (db.setting('homeHidden') || []).filter(k => !HOME_BLOCKS.find(b => b.k === k)?.fixed);
+
+function homeOrderSheet() {
+  const draw = () => {
+    const order = homeOrder(), hidden = homeHidden();
+    const row = (k, i) => {
+      const b = HOME_BLOCKS.find(x => x.k === k);
+      const on = !hidden.includes(k), avail = !b.feature || b.feature();
+      const sub = !avail ? (b.off || 'in den Zusatzfunktionen ausgeschaltet') : !on ? 'ausgeblendet' : b.hint || '';
+      return `<div class="order-row home-row ${on && avail ? '' : 'off'}">
+        <span><b>${b.label}</b>${sub ? `<span class="small muted" style="display:block">${sub}</span>` : ''}</span>
+        ${b.fixed ? '<span class="small muted" style="width:44px;text-align:center">immer</span>' : `<button class="switch-btn" data-hide="${k}" aria-pressed="${on}" aria-label="${b.label} ${on ? 'ausblenden' : 'einblenden'}"><span class="switch ${on ? 'on' : ''}"></span></button>`}
+        <button class="icon-btn" data-mv="-1" data-i="${i}" aria-label="${b.label} nach oben" ${i === 0 ? 'disabled' : ''}>↑</button>
+        <button class="icon-btn" data-mv="1" data-i="${i}" aria-label="${b.label} nach unten" ${i === order.length - 1 ? 'disabled' : ''}>↓</button>
+      </div>`;
+    };
+    openSheet(`<div class="sheet-grip"></div>
+      <h2 class="h-display h-lg" style="margin-bottom:6px">Home anpassen</h2>
+      <p class="small muted" style="margin:0 0 14px">Reihenfolge mit ↑ ↓ ändern, Bereiche mit dem Schalter ein- oder ausblenden. Gilt sofort und auf allen deinen Geräten.</p>
+      <div class="stack">${order.map(row).join('')}</div>
+      <div class="row section" style="gap:10px"><button class="btn btn-ghost" id="hoReset" style="flex:1">Standard</button><button class="btn btn-lime" data-close style="flex:1">Fertig</button></div>`, body => {
+      const apply = () => { if (route.last === 'home') renderHome(); draw(); };
+      $$('[data-mv]', body).forEach(b => b.onclick = () => {
+        const o = homeOrder(); const i = Number(b.dataset.i), j = i + Number(b.dataset.mv);
+        if (j < 0 || j >= o.length) return;
+        [o[i], o[j]] = [o[j], o[i]]; db.setSetting('homeOrder', o); apply();
+      });
+      $$('[data-hide]', body).forEach(b => b.onclick = () => {
+        const h = homeHidden(), k = b.dataset.hide;
+        db.setSetting('homeHidden', h.includes(k) ? h.filter(x => x !== k) : [...h, k]); apply();
+      });
+      $('#hoReset', body).onclick = () => { db.setSetting('homeOrder', null); db.setSetting('homeHidden', null); apply(); };
     });
   };
   draw();
