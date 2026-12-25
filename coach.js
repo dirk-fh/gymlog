@@ -5,7 +5,7 @@
 // Progression im Krafttraining). Keine Steigerung, solange der Zielbereich
 // nicht in allen Sätzen erreicht ist.
 
-import { EXERCISES } from './exercises.js';
+import { EXERCISES, OUTDOOR } from './exercises.js';
 
 export const GOALS = {
   muskelaufbau: {
@@ -198,5 +198,5 @@ export function e1rm(w, r) {
 }
 
 export function exerciseById(id, custom = []) {
-  return EXERCISES.find(e => e.id === id) || custom.find(e => e.id === id);
+  return EXERCISES.find(e => e.id === id) || OUTDOOR.find(e => e.id === id) || custom.find(e => e.id === id);
 }

@@ -1,4 +1,4 @@
-import { EXERCISES, GROUPS, MUSCLES, musclesOf } from './exercises.js';
+import { EXERCISES, OUTDOOR, GROUPS, MUSCLES, musclesOf } from './exercises.js';
 import { pictoSvg } from './pictograms.js';
 import { FLOW, CYCLE_COMPLAINTS, MEAL_COMPLAINTS, MEALS, normDay, hasEntry, PHASES, keyOf, parseKey, addDays, diffDays, todayKey, cycleInfo, dayStatus, analyze, rangeOf, buildXlsx, buildPdf, mealSuggestions, ENERGY, MOOD, trainingByPhase, checkByPhase, sleepEffect, recentChecks } from './diary.js';
 import { GOALS, LEVELS, WEEKDAYS, generatePlan, recommend, exerciseTargets, fmtKg, e1rm, exerciseById, plateau } from './coach.js';
@@ -283,7 +283,8 @@ function renderHome() {
       <button class="quick-card lime-card" id="freeStart"><span class="qi">${ICON.grid}</span><span class="qt">Freies Training</span><span class="qs">Übungen spontan wählen</span></button>
       ${plan ? `<button class="quick-card" id="otherTpl"><span class="qi">${ICON.list}</span><span class="qt">Andere Einheit</span><span class="qs">aus deinem Plan</span></button>`
              : `<a class="quick-card" href="#/uebungen"><span class="qi">${ICON.grid}</span><span class="qt">Übungen</span><span class="qs">Katalog ansehen</span></a>`}
-    </div>`;
+    </div>
+    <button class="out-link" id="outStart"><span class="out-pics">${OUTDOOR.slice(0, 3).map(a => img(a)).join('')}</span><span><b>Training draußen eintragen</b><span class="small muted" style="display:block">Laufen, Radfahren, Schwimmen, Wandern</span></span><span class="muted">›</span></button>`;
 
   view.innerHTML = `
     ${topBar(`${greet},<br><span class="lime">${esc(p.name)}</span>`, fmtDateLong(new Date()))}
@@ -313,6 +314,7 @@ function renderHome() {
   $$('[data-sid]').forEach(b => b.onclick = () => sessionSheet(b.dataset.sid));
   bindRecovery(view);
   bindBackupCard();
+  $('#outStart')?.addEventListener('click', () => outdoorSheet());
   $$('[data-meal-go]').forEach(b => b.onclick = ev => { ev.preventDefault(); mealDay = null; mealTab = 'tag'; mealFocus = b.dataset.mealGo || null; go('essen'); });
   $$('[data-qf]').forEach(b => b.onclick = () => {
     const k = todayKey(); db.setDiaryDay(k, { ...db.diaryDay(k), period: b.dataset.qf || undefined });
@@ -371,8 +373,9 @@ function recoveryByMuscle() {
   for (const s of recent) {
     const load = {};
     for (const e of s.entries) {
-      const sets = e.sets.filter(isWork).length; if (!sets) continue;
-      for (const [m, w] of Object.entries(musclesOf(ex(e.exId)))) load[m] = (load[m] || 0) + sets * w;
+      const exO = ex(e.exId);
+      const sets = exO?.outdoor ? Math.max(1, Math.round((e.sets[0]?.min || 0) / 20)) : e.sets.filter(isWork).length; if (!sets) continue;
+      for (const [m, w] of Object.entries(musclesOf(exO))) load[m] = (load[m] || 0) + sets * w;
     }
     const h = (now - new Date(s.end || s.date)) / 3600000;
     for (const [m, l] of Object.entries(load)) {
@@ -1034,8 +1037,85 @@ let progEx = null, progTab = 'trainings';
 const isWork = x => x.done && !x.warm;
 const sessionVolume = s => s.entries.reduce((b, en) => b + en.sets.filter(isWork).reduce((c, x) => c + (x.w || 0) * (x.r || 0), 0), 0);
 const fmtTons = kg => `${(kg / 1000).toLocaleString('de-DE', { maximumFractionDigits: 1 })} t`;
-const sessionName = s => (s.templateId && db.plan()?.templates[s.templateId]?.name) || 'Freies Training';
+const sessionName = s => s.outdoor ? (ex(s.entries[0]?.exId)?.name || 'Draußen') : (s.templateId && db.plan()?.templates[s.templateId]?.name) || 'Freies Training';
 const sessionMinutes = s => s.end ? Math.max(1, Math.round((new Date(s.end) - new Date(s.date)) / 60000)) : null;
+
+// ---------- Training draußen ----------
+const fmtDec = (n, d = 1) => Number(n).toLocaleString('de-DE', { maximumFractionDigits: d });
+const fmtMinSec = m => { const t = Math.round(m * 60); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; };
+function paceText(a, min, km) {
+  if (!a || !min || !km) return '';
+  if (a.unit === 'speed') return `${fmtDec(km / (min / 60))} km/h`;
+  if (a.unit === 'swim') return `${fmtMinSec(min / (km * 10))} min/100 m`;
+  return `${fmtMinSec(min / km)} min/km`;
+}
+const distText = (a, km) => !km ? '' : a?.unit === 'swim' ? `${fmtDec(km * 1000, 0)} m` : `${fmtDec(km, 2)} km`;
+function outdoorSummary(s) {
+  const a = ex(s.entries[0]?.exId), x = s.entries[0]?.sets[0] || {};
+  return [x.min ? `${x.min} min` : '', distText(a, x.km), paceText(a, x.min, x.km)].filter(Boolean).join(' · ');
+}
+
+function outdoorSheet(id = null) {
+  const old = id ? db.sessions().find(s => s.id === id) : null;
+  const last = [...db.sessions()].filter(s => s.outdoor).sort((a, b) => new Date(b.date) - new Date(a.date))[0];
+  let act = old?.entries[0]?.exId || last?.entries[0]?.exId || OUTDOOR[0].id;
+  const ox = old?.entries[0]?.sets[0] || {};
+  const startDate = old ? keyOf(new Date(old.date)) : todayKey();
+  const swim = () => ex(act).unit === 'swim';
+  openSheet(`<div class="sheet-grip"></div>
+    <div class="row between" style="margin-bottom:12px"><h2 class="h-display h-lg" style="margin:0">${old ? 'Eintrag bearbeiten' : 'Training draußen'}</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    <div class="out-acts">${OUTDOOR.map(a => `<button class="out-act ${a.id === act ? 'on' : ''}" data-act="${a.id}">${img(a)}<span>${a.name}</span></button>`).join('')}</div>
+    <p class="eyebrow" style="margin:16px 0 6px">Wann</p>
+    <div class="seg" id="odDay"><button data-d="${todayKey()}">Heute</button><button data-d="${addDays(todayKey(), -1)}">Gestern</button><label class="od-date"><input class="input" type="date" id="odDate" value="${startDate}" max="${todayKey()}"></label></div>
+    <div class="od-grid">
+      <label class="field"><span class="eyebrow">Dauer</span><span class="od-in"><input class="input" type="number" inputmode="numeric" id="odMin" min="1" max="1440" value="${ox.min || ''}" placeholder="45"><span class="muted">min</span></span></label>
+      <label class="field"><span class="eyebrow">Strecke <span class="muted">(optional)</span></span><span class="od-in"><input class="input" type="number" inputmode="decimal" step="any" id="odKm" min="0" placeholder=""><span class="muted" id="odUnit"></span></span></label>
+    </div>
+    <p class="small muted" id="odPace" style="min-height:1.4em;margin:8px 0 0"></p>
+    <label class="field" style="margin-top:8px"><span class="eyebrow">Notiz <span class="muted">(optional)</span></span><input class="input" id="odNote" maxlength="200" value="${esc(old?.note || '')}" placeholder="Intervalle, Runde am See"></label>
+    <p class="small" id="odErr" style="color:var(--hot);min-height:1.2em;margin:6px 0 0"></p>
+    <button class="btn btn-lime btn-block" id="odSave">${old ? 'Speichern' : 'Eintragen'}</button>
+    ${old ? '<button class="btn btn-block btn-danger" id="odDel" style="background:transparent;margin-top:8px">Eintrag löschen</button>' : ''}`, body => {
+    const km = $('#odKm', body), min = $('#odMin', body), date = $('#odDate', body);
+    const setKmField = kmVal => { km.value = kmVal ? (swim() ? Math.round(kmVal * 1000) : +kmVal.toFixed(2)) : ''; };
+    const readKm = () => { const v = parseFloat(String(km.value).replace(',', '.')); return v > 0 ? (swim() ? v / 1000 : v) : 0; };
+    const refresh = () => {
+      $('#odUnit', body).textContent = swim() ? 'm' : 'km';
+      km.placeholder = swim() ? '1000' : '5';
+      $('#odPace', body).textContent = paceText(ex(act), +min.value, readKm());
+      $$('#odDay button', body).forEach(b => b.classList.toggle('on', b.dataset.d === date.value));
+    };
+    setKmField(ox.km); refresh();
+    $$('.out-act', body).forEach(b => b.onclick = () => {
+      const kmVal = readKm(); act = b.dataset.act; setKmField(kmVal);
+      $$('.out-act', body).forEach(x => x.classList.toggle('on', x === b)); refresh();
+    });
+    $$('#odDay button', body).forEach(b => b.onclick = () => { date.value = b.dataset.d; refresh(); });
+    [min, km, date].forEach(i => i.oninput = () => { $('#odErr', body).textContent = ''; refresh(); });
+    $('#odSave', body).onclick = () => {
+      const m = Math.round(+min.value);
+      if (!m || m < 1 || m > 1440) { $('#odErr', body).textContent = 'Gib die Dauer in Minuten ein.'; min.focus(); return; }
+      if (!date.value || date.value > todayKey()) { $('#odErr', body).textContent = 'Wähle ein Datum bis heute.'; return; }
+      // Startzeit: heute = jetzt minus Dauer, frühere Tage = 18 Uhr bzw. alte Uhrzeit
+      let start;
+      if (old && keyOf(new Date(old.date)) === date.value) start = new Date(old.date);
+      else if (date.value === todayKey()) start = new Date(Date.now() - m * 60000);
+      else { start = parseKey(date.value); start.setHours(18, 0, 0, 0); }
+      const kmVal = readKm();
+      const note = $('#odNote', body).value.trim();
+      db.saveSession({
+        id: old?.id || db.uid(), date: start.toISOString(), end: new Date(start.getTime() + m * 60000).toISOString(),
+        templateId: null, finished: true, outdoor: true, ...(note ? { note } : {}),
+        entries: [{ exId: act, sets: [{ min: m, ...(kmVal ? { km: +kmVal.toFixed(3) } : {}), done: true }] }],
+      });
+      closeSheet(); toast(old ? 'Gespeichert' : `${ex(act).name} eingetragen`); route();
+    };
+    $('#odDel', body)?.addEventListener('click', () => {
+      if (!confirm('Diesen Eintrag endgültig löschen?')) return;
+      db.deleteSession(old.id); closeSheet(); toast('Eintrag gelöscht'); route();
+    });
+  });
+}
 
 function renderFortschritt() {
   const sessions = db.sessions().filter(s => s.finished);
@@ -1044,14 +1124,14 @@ function renderFortschritt() {
   const bindSeg = () => $$('#ptab button').forEach(b => b.onclick = () => { progTab = b.dataset.v; renderFortschritt(); });
   if (progTab === 'koerper') { renderBody(seg); bindSeg(); return; }
   if (!sessions.length) {
-    view.innerHTML = `${topBar('Fortschritt', 'Deine Entwicklung')}${seg}<div class="hero hero-rest"><span class="tag">Noch leer</span><h2 class="h-display h-xl" style="margin:14px 0 8px">Erste Einheit<br>zählt.</h2><p class="muted" style="margin:0">Nach deinem ersten Training siehst du hier alle Trainings, Kurven, Bestwerte und dein Wochenvolumen.</p></div>`;
-    bindTop(); bindSeg(); return;
+    view.innerHTML = `${topBar('Fortschritt', 'Deine Entwicklung')}${seg}<div class="hero hero-rest"><span class="tag">Noch leer</span><h2 class="h-display h-xl" style="margin:14px 0 8px">Erste Einheit<br>zählt.</h2><p class="muted" style="margin:0">Nach deinem ersten Training siehst du hier alle Trainings, Kurven, Bestwerte und dein Wochenvolumen.</p></div><button class="btn btn-sm btn-ghost section" id="outAdd">+ Training draußen</button>`;
+    bindTop(); bindSeg(); $('#outAdd').onclick = () => outdoorSheet(); return;
   }
   if (progTab === 'trainings') { renderTrainings(sessions, seg); bindSeg(); return; }
 
   const trained = [...new Set(sessions.flatMap(s => s.entries.map(e => e.exId)))].map(ex).filter(e => e && e.type !== 'cardio');
   if (!trained.length) {
-    view.innerHTML = `${topBar('Fortschritt', `${sessions.length} Trainings`)}${seg}<div class="card"><p class="muted" style="margin:0">Die Statistik erscheint, sobald du eine Kraftübung trainiert hast.</p></div>`;
+    view.innerHTML = `${topBar('Fortschritt', `${sessions.length} Trainings`)}${seg}${outdoorStatsCard(sessions)}<div class="card section"><p class="muted" style="margin:0">Die Kraft-Statistik erscheint, sobald du eine Kraftübung trainiert hast.</p></div>`;
     bindTop(); bindSeg(); return;
   }
   if (!progEx || !trained.some(e => e.id === progEx)) progEx = trained[0].id;
@@ -1081,6 +1161,7 @@ function renderFortschritt() {
     ${topBar('Fortschritt', `${sessions.length} Trainings`)}
     ${seg}
     ${formStatsCard(sessions)}
+    ${outdoorStatsCard(sessions)}
     <select class="select" id="pex" aria-label="Übung wählen">${trained.map(t => `<option value="${t.id}" ${t.id === progEx ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>
     <div class="card section" style="margin-top:12px">
       <div class="row between"><div><p class="eyebrow">Höchstes Gewicht je Training</p><div class="num" style="font-size:44px;line-height:1">${fmtKg(lastW)}<span class="muted" style="font-size:20px"> kg</span></div></div>
@@ -1111,6 +1192,7 @@ function renderTrainings(sessions, seg) {
   view.innerHTML = `
     ${topBar('Fortschritt', `${sessions.length} Trainings`)}
     ${seg}
+    <button class="btn btn-sm btn-ghost" id="outAdd" style="margin-bottom:4px">+ Training draußen</button>
     ${[...byWeek.entries()].map(([k, list]) => {
       const from = new Date(k), to = new Date(k); to.setDate(to.getDate() + 6);
       const label = k === thisWeek ? 'Diese Woche' : k === thisWeek - 7 * 86400000 ? 'Letzte Woche' : `KW ${kw(from)}`;
@@ -1121,19 +1203,21 @@ function renderTrainings(sessions, seg) {
           const sets = s.entries.reduce((a, e) => a + e.sets.filter(isWork).length, 0);
           return `<button class="session-card" data-sid="${s.id}">
             <span class="cal"><span>${WEEKDAYS[todayIdx(d)]}</span><b>${d.getDate()}</b></span>
-            <span><span class="sn">${esc(sessionName(s))}</span><span class="small muted">${mins ? `${mins} min · ` : ''}${s.entries.length} Übungen · ${sets} Sätze</span></span>
+            <span><span class="sn">${esc(sessionName(s))}</span><span class="small muted">${s.outdoor ? outdoorSummary(s) : `${mins ? `${mins} min · ` : ''}${s.entries.length} Übungen · ${sets} Sätze`}</span></span>
             <span class="thumbs">${s.entries.slice(0, 3).map(e => img(ex(e.exId))).join('')}</span>
           </button>`;
         }).join('')}</div>
       </div>`;
     }).join('')}`;
   bindTop();
+  $('#outAdd').onclick = () => outdoorSheet();
   $$('[data-sid]').forEach(b => b.onclick = () => sessionSheet(b.dataset.sid));
 }
 
 function sessionSheet(id) {
   const s = db.sessions().find(x => x.id === id);
   if (!s) return;
+  if (s.outdoor) return outdoorSheet(id);
   const sets = s.entries.flatMap(e => e.sets.filter(isWork));
   const rests = sets.map(x => x.rest).filter(Boolean);
   const avgRest = rests.length ? rests.reduce((a, b) => a + b, 0) / rests.length : null;
@@ -1746,6 +1830,27 @@ function checkPhaseCard(diary, info) {
     <div class="phase-table form-table"><span></span><span class="ph">Schlaf</span><span class="ph">Energie</span><span class="ph">Stimmung</span>
     ${PHASES.map(p => { const x = cp.phases[p]; return `<span class="pt">${PHASE_SHORT[p]}</span><span class="pc">${x.sleep != null ? `${fmt1(x.sleep)} h` : ''}</span><span class="pc">${fmt1(x.energy)}</span><span class="pc">${fmt1(x.mood)}</span>`; }).join('')}</div>
     <p class="tiny-hint">Durchschnitt je Phase · Energie und Stimmung von 1 bis 5.</p></div>`;
+}
+
+// Statistik: Training draußen der letzten 30 Tage je Aktivität
+function outdoorStatsCard(sessions) {
+  const out = sessions.filter(s => s.outdoor);
+  if (!out.length) return '';
+  const since = Date.now() - 30 * 86400000;
+  const rows = OUTDOOR.map(a => {
+    const all = out.filter(s => s.entries[0]?.exId === a.id).map(s => ({ t: new Date(s.date).getTime(), ...s.entries[0].sets[0] }));
+    const recent = all.filter(x => x.t >= since);
+    if (!recent.length) return null;
+    const min = recent.reduce((s, x) => s + (x.min || 0), 0);
+    const withKm = recent.filter(x => x.km > 0), km = withKm.reduce((s, x) => s + x.km, 0);
+    const kmMin = withKm.reduce((s, x) => s + x.min, 0);
+    const longest = Math.max(0, ...all.map(x => x.km || 0));
+    return `<div class="out-stat">${img(a)}<div><b>${a.name}</b> <span class="muted small">${recent.length}×</span>
+      <span class="small muted" style="display:block">${[`${min} min`, km ? `${distText(a, km)} gesamt` : '', km ? `Ø ${paceText(a, kmMin, km)}` : ''].filter(Boolean).join(' · ')}</span>
+      ${longest ? `<span class="small muted" style="display:block">Weiteste Strecke: ${distText(a, longest)}</span>` : ''}</div></div>`;
+  }).filter(Boolean);
+  if (!rows.length) return '';
+  return `<div class="card section"><p class="eyebrow">Draußen · letzte 30 Tage</p>${rows.join('')}</div>`;
 }
 
 function formStatsCard(sessions) {

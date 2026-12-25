@@ -123,3 +123,12 @@ export const EXERCISES = [
   { id: 'abduktoren',     name: 'Abduktoren',                 group: 'beine',     type: 'kraft', equip: 'Maschine',  step: 2.5 },
   { id: 'waden',          name: 'Wadenheben',                 group: 'beine',     type: 'kraft', equip: 'Maschine',  step: 2.5 },
 ];
+
+// Training draußen: wird manuell eingetragen, erscheint nicht im Übungskatalog.
+// unit: pace = min/km, speed = km/h, swim = min/100 m
+export const OUTDOOR = [
+  { id: 'laufen',    name: 'Laufen',    group: 'cardio', type: 'cardio', outdoor: true, unit: 'pace',  muscles: { quadrizeps: 1, waden: 1, beinbeuger: 0.5, gesaess: 0.5, hueftbeuger: 0.5 } },
+  { id: 'radfahren', name: 'Radfahren', group: 'cardio', type: 'cardio', outdoor: true, unit: 'speed', muscles: { quadrizeps: 1, gesaess: 0.5, waden: 0.5 } },
+  { id: 'schwimmen', name: 'Schwimmen', group: 'cardio', type: 'cardio', outdoor: true, unit: 'swim',  muscles: { lat: 1, schulter_vorne: 0.5, oberer_ruecken: 0.5, trizeps: 0.5, brust: 0.5 } },
+  { id: 'wandern',   name: 'Wandern',   group: 'cardio', type: 'cardio', outdoor: true, unit: 'pace',  muscles: { quadrizeps: 0.5, gesaess: 0.5, waden: 0.5 } },
+];

@@ -512,3 +512,26 @@ button.meal-home-row.now .meal-lbl { color: var(--lime); }
 
 /* Erinnerung Sicherung */
 .backup-card { background: var(--card); border: 1px solid rgba(201,174,134,.35); border-radius: 18px; padding: 14px; }
+
+/* Training draußen */
+.out-link { display: flex; align-items: center; gap: 12px; width: 100%; margin-top: 10px; padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 18px; text-align: left; }
+.out-link > span:nth-child(2) { flex: 1; }
+.out-pics { display: flex; }
+.out-pics .pic { width: 34px; height: 34px; margin-left: -8px; border: 2px solid var(--card); }
+.out-pics .pic:first-child { margin-left: 0; }
+.out-acts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.out-act { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 4px; border-radius: 16px; background: var(--card); border: 1.5px solid transparent; font-size: 13px; font-weight: 600; color: var(--text-2); }
+.out-act .pic { width: 46px; height: 46px; }
+.out-act.on { border-color: var(--lime); color: var(--text); }
+#odDay { align-items: center; }
+#odDay .od-date { flex: 1.3; display: flex; }
+#odDay .od-date .input { height: 42px; width: 100%; padding: 0 8px; background: transparent; color: inherit; font: inherit; font-size: 14px; color-scheme: dark; }
+.od-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 14px; }
+.od-grid .field { margin: 0; }
+.od-in { position: relative; display: flex; align-items: center; }
+.od-in .input { width: 100%; padding-right: 44px; color: inherit; font: inherit; font-size: 18px; }
+.od-in .muted { position: absolute; right: 14px; font-size: 14px; }
+.field .input { color: inherit; font: inherit; }
+.out-stat { display: flex; gap: 12px; align-items: flex-start; padding: 10px 0; border-top: 1px solid var(--line); }
+.out-stat:first-of-type { border-top: 0; }
+.out-stat .pic { width: 40px; height: 40px; flex: none; }
