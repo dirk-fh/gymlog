@@ -13,6 +13,69 @@ export const GROUPS = {
   cardio:    { label: 'Cardio',    color: '#B7AE9D' },
 };
 
+// Einzelne Muskeln für die Erholungs-Ansicht.
+// h: Erholungszeit in Stunden nach einem normalen Training (ca. 4–6 Arbeitssätze).
+// Große, stark belastete Muskeln brauchen länger als kleine.
+export const MUSCLES = {
+  brust:           { label: 'Brust',              group: 'brust',     h: 48 },
+  schulter_vorne:  { label: 'Vordere Schulter',   group: 'schultern', h: 36 },
+  schulter_seite:  { label: 'Seitliche Schulter', group: 'schultern', h: 36 },
+  schulter_hinten: { label: 'Hintere Schulter',   group: 'schultern', h: 36 },
+  nacken:          { label: 'Nacken / Trapez',    group: 'ruecken',   h: 36 },
+  oberer_ruecken:  { label: 'Oberer Rücken',      group: 'ruecken',   h: 48 },
+  lat:             { label: 'Latissimus',         group: 'ruecken',   h: 48 },
+  unterer_ruecken: { label: 'Unterer Rücken',     group: 'ruecken',   h: 60 },
+  bizeps:          { label: 'Bizeps',             group: 'arme',      h: 36 },
+  trizeps:         { label: 'Trizeps',            group: 'arme',      h: 36 },
+  bauch:           { label: 'Bauch',              group: 'bauch',     h: 24 },
+  hueftbeuger:     { label: 'Hüftbeuger',         group: 'bauch',     h: 36 },
+  quadrizeps:      { label: 'Oberschenkel vorne', group: 'beine',     h: 60 },
+  beinbeuger:      { label: 'Oberschenkel hinten', group: 'beine',    h: 60 },
+  gesaess:         { label: 'Gesäß',              group: 'beine',     h: 48 },
+  adduktoren:      { label: 'Adduktoren',         group: 'beine',     h: 36 },
+  abduktoren:      { label: 'Abduktoren',         group: 'beine',     h: 36 },
+  waden:           { label: 'Waden',              group: 'beine',     h: 36 },
+};
+
+// Welche Muskeln eine Übung trainiert: 1 = Hauptmuskel, 0.5 = hilft mit.
+export const EXERCISE_MUSCLES = {
+  crunches:        { bauch: 1 },
+  bauchmaschine:   { bauch: 1 },
+  hueftbeuger:     { hueftbeuger: 1, bauch: 0.5 },
+  rudern_breit:    { oberer_ruecken: 1, schulter_hinten: 1, lat: 0.5, nacken: 0.5, bizeps: 0.5 },
+  rudern_eng:      { lat: 1, oberer_ruecken: 1, bizeps: 0.5, schulter_hinten: 0.5 },
+  latzug_breit:    { lat: 1, oberer_ruecken: 0.5, bizeps: 0.5 },
+  latzug_eng:      { lat: 1, bizeps: 0.5, oberer_ruecken: 0.5 },
+  klimmzuege:      { lat: 1, bizeps: 0.5, oberer_ruecken: 0.5, bauch: 0.5 },
+  kreuzheben:      { unterer_ruecken: 1, gesaess: 1, beinbeuger: 1, nacken: 0.5, quadrizeps: 0.5, oberer_ruecken: 0.5 },
+  rueckenstrecker: { unterer_ruecken: 1, gesaess: 0.5, beinbeuger: 0.5 },
+  brustpresse:     { brust: 1, trizeps: 0.5, schulter_vorne: 0.5 },
+  butterfly:       { brust: 1, schulter_vorne: 0.5 },
+  bankdruecken:    { brust: 1, trizeps: 0.5, schulter_vorne: 0.5 },
+  schraegbank:     { brust: 1, schulter_vorne: 1, trizeps: 0.5 },
+  schulterpresse:  { schulter_vorne: 1, schulter_seite: 0.5, trizeps: 0.5, nacken: 0.5 },
+  seitheben_geraet:{ schulter_seite: 1, nacken: 0.5 },
+  seitheben_kh:    { schulter_seite: 1, nacken: 0.5 },
+  bizeps_kabel:    { bizeps: 1 },
+  bizeps_kh:       { bizeps: 1 },
+  trizeps_kabel:   { trizeps: 1 },
+  dips_maschine:   { trizeps: 1, brust: 0.5, schulter_vorne: 0.5 },
+  beinpresse:      { quadrizeps: 1, gesaess: 0.5, adduktoren: 0.5 },
+  kniebeuge_maschine: { quadrizeps: 1, gesaess: 1, adduktoren: 0.5, unterer_ruecken: 0.5 },
+  beinstrecker:    { quadrizeps: 1 },
+  beinbeuger:      { beinbeuger: 1, waden: 0.5 },
+  adduktoren:      { adduktoren: 1 },
+  abduktoren:      { abduktoren: 1, gesaess: 0.5 },
+  waden:           { waden: 1 },
+};
+
+// Für eigene Übungen ohne Zuordnung: Hauptmuskeln der Muskelgruppe.
+export const GROUP_MUSCLES = {
+  brust: { brust: 1 }, schultern: { schulter_vorne: 1, schulter_seite: 1 }, arme: { bizeps: 1, trizeps: 1 },
+  ruecken: { lat: 1, oberer_ruecken: 1 }, beine: { quadrizeps: 1, gesaess: 1 }, bauch: { bauch: 1 }, cardio: {},
+};
+export const musclesOf = e => (e && (e.muscles || EXERCISE_MUSCLES[e.id] || GROUP_MUSCLES[e.group])) || {};
+
 export const EXERCISES = [
   // Cardio
   { id: 'laufband',       name: 'Laufband',                   group: 'cardio',    type: 'cardio' },

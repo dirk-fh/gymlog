@@ -12,7 +12,7 @@ const LAST_USER = 'gymlog.lastUser';
 const TABLE = 'gymlog_data';
 
 const empty = () => ({ profiles: [], active: null, data: {} });
-const emptyDoc = () => ({ profile: null, plan: null, sessions: [], custom: [] });
+const emptyDoc = () => ({ profile: null, plan: null, sessions: [], custom: [], notes: {}, body: [], diary: {}, settings: {} });
 
 export const cloudEnabled = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
 
@@ -101,14 +101,14 @@ function writeCache(doc, dirty) {
 function toDoc() {
   const d = state.data[user.id] || { plan: null, sessions: [], custom: [] };
   const p = state.profiles[0];
-  return { profile: p ? { name: p.name, color: p.color } : null, plan: d.plan, sessions: d.sessions, custom: d.custom };
+  return { profile: p ? { name: p.name, color: p.color } : null, plan: d.plan, sessions: d.sessions, custom: d.custom, notes: d.notes || {}, body: d.body || [], diary: d.diary || {}, settings: d.settings || {} };
 }
 function applyDoc(doc) {
   doc = Object.assign(emptyDoc(), doc || {});
   state = {
     profiles: doc.profile ? [{ id: user.id, name: doc.profile.name, color: doc.profile.color }] : [],
     active: doc.profile ? user.id : null,
-    data: { [user.id]: { plan: doc.plan, sessions: doc.sessions || [], custom: doc.custom || [] } },
+    data: { [user.id]: { plan: doc.plan, sessions: doc.sessions || [], custom: doc.custom || [], notes: doc.notes || {}, body: doc.body || [], diary: doc.diary || {}, settings: doc.settings || {} } },
   };
 }
 
@@ -206,6 +206,38 @@ export function setPlan(p) { me().plan = p; save(); }
 export function customExercises() { return state.active ? me().custom : []; }
 export function addCustomExercise(ex) { me().custom.push(ex); save(); }
 
+// ---------- Notizen zu Übungen ----------
+export function note(exId) { return state.active ? (me().notes || {})[exId] || '' : ''; }
+export function setNote(exId, text) {
+  const d = me(); d.notes ||= {};
+  if (text) d.notes[exId] = text; else delete d.notes[exId];
+  save();
+}
+
+// ---------- Körperdaten ----------
+// Einträge { id, date, weight, fat, waist, chest, arm, hip } – alle Werte optional
+export function bodyLog() { return state.active ? [...(me().body || [])].sort((a, b) => new Date(a.date) - new Date(b.date)) : []; }
+export function addBody(entry) { const d = me(); d.body ||= []; d.body.push({ id: uid(), ...entry }); save(); }
+export function deleteBody(id) { const d = me(); d.body = (d.body || []).filter(x => x.id !== id); save(); }
+
+// ---------- Einstellungen pro Profil ----------
+export function setting(k) { return state.active ? (me().settings || {})[k] : undefined; }
+export function setSetting(k, v) { const d = me(); d.settings ||= {}; d.settings[k] = v; save(); }
+
+// ---------- Tagebuch (Zyklus, Essen, Beschwerden) ----------
+// Schlüssel: Datum 'JJJJ-MM-TT'. Eintrag: { period: 'leicht'|'mittel'|'stark', breakfast, lunch, dinner, complaints, tags: [] }
+export function diary() { return state.active ? (me().diary || {}) : {}; }
+export function diaryDay(key) { return diary()[key] || {}; }
+export function setDiaryDay(key, entry) {
+  const d = me(); d.diary ||= {};
+  const clean = {};
+  for (const [k, v] of Object.entries(entry)) {
+    if (Array.isArray(v) ? v.length : (v !== undefined && v !== null && String(v).trim() !== '')) clean[k] = typeof v === 'string' ? v.trim() : v;
+  }
+  if (Object.keys(clean).length) d.diary[key] = clean; else delete d.diary[key];
+  save();
+}
+
 // ---------- Trainingseinheiten ----------
 export function sessions() { return me().sessions; }
 export function activeSession() { return state.active ? me().sessions.find(s => !s.finished) || null : null; }
@@ -227,7 +259,7 @@ export function historyFor(exId, excludeSessionId) {
     .filter(s => s.id !== excludeSessionId)
     .flatMap(s => s.entries.filter(e => e.exId === exId).map(e => ({
       date: s.date, sessionId: s.id,
-      sets: e.sets.filter(x => x.done),
+      sets: e.sets.filter(x => x.done && !x.warm),
     })))
     .filter(h => h.sets.length)
     .sort((a, b) => new Date(b.date) - new Date(a.date));
@@ -245,7 +277,7 @@ export function adoptLocalProfile(id) {
   const old = JSON.parse(localStorage.getItem(LOCAL_KEY));
   const p = old.profiles.find(x => x.id === id);
   const d = old.data[id] || {};
-  applyDoc({ profile: { name: p.name, color: p.color }, plan: d.plan, sessions: d.sessions || [], custom: d.custom || [] });
+  applyDoc({ profile: { name: p.name, color: p.color }, plan: d.plan, sessions: d.sessions || [], custom: d.custom || [], notes: d.notes || {}, body: d.body || [], diary: d.diary || {}, settings: d.settings || {} });
   save();
 }
 

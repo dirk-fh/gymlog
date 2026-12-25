@@ -1,5 +1,6 @@
-import { EXERCISES, GROUPS } from './exercises.js';
+import { EXERCISES, GROUPS, MUSCLES, musclesOf } from './exercises.js';
 import { pictoSvg } from './pictograms.js';
+import { FLOW, CYCLE_COMPLAINTS, MEAL_COMPLAINTS, MEALS, normDay, hasEntry, PHASES, keyOf, parseKey, addDays, diffDays, todayKey, cycleInfo, dayStatus, analyze, rangeOf, buildXlsx, buildPdf } from './diary.js';
 import { GOALS, LEVELS, WEEKDAYS, generatePlan, recommend, exerciseTargets, fmtKg, e1rm, exerciseById } from './coach.js';
 import * as db from './store.js';
 
@@ -78,13 +79,17 @@ function closeSheet() {
 }
 
 // ---------- Router ----------
-const routes = { home: renderHome, training: renderTraining, uebungen: renderUebungen, plan: renderPlan, fortschritt: renderFortschritt };
+const routes = { home: renderHome, training: renderTraining, uebungen: renderUebungen, plan: renderPlan, fortschritt: renderFortschritt, tagebuch: renderTagebuch, essen: renderEssen };
 function route() {
   clearTimers();
   closeSheet();
   if (needsLogin) { $('#tabbar').hidden = true; return renderLogin(); }
   if (!db.activeProfile()) { $('#tabbar').hidden = true; return renderWelcome(); }
-  const name = (location.hash.replace('#/', '') || 'home').split('?')[0];
+  let name = (location.hash.replace('#/', '') || 'home').split('?')[0];
+  const cycleOn = !!db.setting('diary'), mealsOn = mealsEnabled();
+  if ((name === 'tagebuch' && !cycleOn) || (name === 'essen' && !mealsOn)) { name = 'home'; history.replaceState(null, '', '#/home'); }
+  $('#tabbar a[data-tab="tagebuch"]').hidden = !cycleOn;
+  $('#tabbar a[data-tab="essen"]').hidden = !mealsOn;
   const fn = routes[name] || renderHome;
   $('#tabbar').hidden = name === 'training';
   $$('#tabbar a').forEach(a => a.classList.toggle('on', a.dataset.tab === name));
@@ -183,6 +188,10 @@ function profileSheet() {
       <div class="row"><input id="np" class="input" style="flex:1" placeholder="Name" maxlength="20" autocomplete="off"><button class="btn btn-sm" id="npadd">${ICON.plus}</button></div>
       <div class="err" id="nperr"></div>
     </div>`}
+    <div class="section"><p class="eyebrow">Zusatzfunktionen</p>
+      <div class="stack"><button class="toggle-row" id="tdiary" aria-pressed="${!!db.setting('diary')}"><span><b>Zyklus</b><span class="small muted" style="display:block">Periode, fruchtbare Tage und Zyklus-Beschwerden</span></span><span class="switch ${db.setting('diary') ? 'on' : ''}"></span></button>
+      <button class="toggle-row" id="tmeals" aria-pressed="${mealsEnabled()}"><span><b>Essen</b><span class="small muted" style="display:block">Mahlzeiten und Beschwerden nach dem Essen</span></span><span class="switch ${mealsEnabled() ? 'on' : ''}"></span></button></div>
+    </div>
     <div class="section"><p class="eyebrow">Daten</p>
       <div class="row"><button class="btn btn-sm btn-ghost" id="exp">Sicherung herunterladen</button><label class="btn btn-sm btn-ghost">Sicherung laden<input type="file" id="imp" accept="application/json" hidden></label></div>
       <p class="small muted" style="margin-top:10px">${cloud ? 'Deine Daten liegen geschützt in deinem Konto und sind auf allen Geräten gleich.' : 'Lokaler Modus: Die Daten liegen nur auf diesem Gerät.'}</p>
@@ -192,6 +201,8 @@ function profileSheet() {
       try { await db.signOut(); needsLogin = true; closeSheet(); route(); }
       catch (e) { $('#lerr', body).textContent = e.message; }
     });
+    $('#tdiary', body).onclick = () => { const meals = mealsEnabled(); const on = !db.setting('diary'); db.setSetting('diary', on); db.setSetting('meals', meals); closeSheet(); toast(on ? 'Zyklus aktiviert – neuer Reiter unten' : 'Zyklus ausgeblendet (Daten bleiben erhalten)'); route(); };
+    $('#tmeals', body).onclick = () => { const on = !mealsEnabled(); db.setSetting('meals', on); closeSheet(); toast(on ? 'Essen aktiviert – neuer Reiter unten' : 'Essen ausgeblendet (Daten bleiben erhalten)'); route(); };
     if (cloud) bindData(body); else bindProfiles(body);
   });
 }
@@ -243,7 +254,7 @@ function renderHome() {
   const wk = startOfWeek();
   const weekSessions = sessions.filter(s => new Date(s.date) >= wk);
   const plannedCount = plan ? Object.keys(plan.week).length : 0;
-  const volume = weekSessions.reduce((a, s) => a + s.entries.reduce((b, e) => b + e.sets.filter(x => x.done).reduce((c, x) => c + (x.w || 0) * (x.r || 0), 0), 0), 0);
+  const volume = weekSessions.reduce((a, s) => a + s.entries.reduce((b, e) => b + e.sets.filter(isWork).reduce((c, x) => c + (x.w || 0) * (x.r || 0), 0), 0), 0);
   const hour = new Date().getHours();
   const greet = hour < 11 ? 'Guten Morgen' : hour < 18 ? 'Hallo' : 'Guten Abend';
 
@@ -271,6 +282,9 @@ function renderHome() {
     ${topBar(`${greet},<br><span class="lime">${esc(p.name)}</span>`, fmtDateLong(new Date()))}
     ${hero}
     ${quick}
+    ${db.setting('diary') ? `<div class="section"><div class="section-head"><h2 class="h-display h-md">Zyklus</h2><a class="small muted" href="#/tagebuch">Kalender ›</a></div><button class="card" data-day="${todayKey()}" style="width:100%;text-align:left">${cycleSummaryHtml(cycleInfo(db.diary()), true)}<div class="small lime" style="margin-top:10px">${ICON.edit} Heute eintragen</div></button></div>` : ''}
+    ${mealsEnabled() ? mealHomeCard() : ''}
+    ${sessions.length ? `<div class="section"><div class="section-head"><h2 class="h-display h-md">Erholung</h2></div>${recoveryCard()}</div>` : ''}
     <div class="section">
       <div class="section-head"><h2 class="h-display h-md">Diese Woche</h2><a class="small muted" href="#/plan">Plan ›</a></div>
       <div class="week">${WEEKDAYS.map((d, i) => {
@@ -288,6 +302,9 @@ function renderHome() {
       ${sessions.slice(-3).reverse().map(s => `<button class="card row between" data-sid="${s.id}" style="text-align:left"><div><div style="font-weight:600">${esc(sessionName(s))}</div><div class="small muted">${fmtDate(s.date)} · ${s.entries.length} Übungen</div></div><div class="thumbs">${s.entries.slice(0, 4).map(e => img(ex(e.exId))).join('')}</div></button>`).join('')}
     </div></div>` : ''}`;
   $$('[data-sid]').forEach(b => b.onclick = () => sessionSheet(b.dataset.sid));
+  bindRecovery(view);
+  $('#mealHome')?.addEventListener('click', () => { mealDay = null; mealTab = 'tag'; });
+  $$('[data-day]').forEach(b => b.onclick = () => diaryDaySheet(b.dataset.day));
   $('#allTrainings')?.addEventListener('click', () => { progTab = 'trainings'; });
   bindTop();
   $('#resume')?.addEventListener('click', () => go('training'));
@@ -322,6 +339,131 @@ function pickTemplateSheet() {
       <button class="btn btn-ghost btn-block" data-tpl="">Freies Training</button>
     </div>`, body => {
     $$('[data-tpl]', body).forEach(b => b.onclick = () => { closeSheet(); if (b.dataset.tpl) startSession(b.dataset.tpl); else startFree(); });
+  });
+}
+
+// ---------- Erholung je Muskel ----------
+// Richtwert: Jeder Muskel hat eine Grund-Erholungszeit (MUSCLES.h). Sie wird nach
+// der Belastung im Training skaliert: Hauptmuskel-Sätze zählen voll, Sätze, bei denen
+// der Muskel nur mithilft, halb. Berücksichtigt werden die Trainings der letzten 7 Tage;
+// der am wenigsten erholte Stand zählt.
+const loadFactor = l => l <= 2 ? 0.6 : l <= 4 ? 0.85 : l <= 6 ? 1 : l <= 9 ? 1.2 : 1.35;
+function recoveryByMuscle() {
+  const now = Date.now();
+  const recent = db.sessions().filter(s => s.finished && now - new Date(s.end || s.date) < 7 * 86400000);
+  const out = {};
+  for (const m of Object.keys(MUSCLES)) out[m] = { pct: 100, since: null, load: 0 };
+  for (const s of recent) {
+    const load = {};
+    for (const e of s.entries) {
+      const sets = e.sets.filter(isWork).length; if (!sets) continue;
+      for (const [m, w] of Object.entries(musclesOf(ex(e.exId)))) load[m] = (load[m] || 0) + sets * w;
+    }
+    const h = (now - new Date(s.end || s.date)) / 3600000;
+    for (const [m, l] of Object.entries(load)) {
+      if (!MUSCLES[m]) continue;
+      const pct = Math.max(0, Math.min(100, Math.round(h / (MUSCLES[m].h * loadFactor(l)) * 100)));
+      const cur = out[m];
+      if (!cur.since || pct < cur.pct || (pct === cur.pct && new Date(s.end || s.date) > new Date(cur.since))) out[m] = { pct, since: s.end || s.date, load: l };
+    }
+  }
+  return out;
+}
+// Für Filter-Chips: der am wenigsten erholte Muskel einer Gruppe
+function recoveryByGroup(rec = recoveryByMuscle()) {
+  const out = {};
+  for (const [m, r] of Object.entries(rec)) {
+    const g = MUSCLES[m].group;
+    if (r.since && (!out[g] || r.pct < out[g].pct)) out[g] = r;
+  }
+  return out;
+}
+// Erholung der Hauptmuskeln einer Übung (für die Übungswahl)
+function exerciseRecovery(e, rec) {
+  const main = Object.entries(musclesOf(e)).filter(([, w]) => w >= 1).map(([m]) => rec[m]).filter(r => r?.since);
+  return main.length ? Math.min(...main.map(r => r.pct)) : null;
+}
+const recColor = p => p >= 90 ? 'var(--ok)' : p >= 50 ? 'var(--warn)' : 'var(--hot)';
+function agoText(iso) {
+  if (!iso) return 'nicht in den letzten 7 Tagen';
+  const h = (Date.now() - new Date(iso)) / 3600000;
+  if (h < 1) return 'gerade eben';
+  if (h < 24) return `vor ${Math.round(h)} h`;
+  const d = Math.round(h / 24);
+  return d === 1 ? 'gestern' : `vor ${d} Tagen`;
+}
+
+// Körperfigur: jede Fläche ist ein Muskel (data-m), antippen öffnet die Details.
+function bodyFigure(rec) {
+  const f = m => `class="mus" data-m="${m}" fill="${recColor(rec[m].pct)}" fill-opacity="${rec[m].since ? .85 : .28}"`;
+  const n = 'fill="var(--card-2)"';
+  const cut = 'stroke="var(--card)" stroke-width="1.1" fill="none" pointer-events="none"';
+  const mirror = (d, m) => `<path d="${d}" ${f(m)}/><path d="${d}" transform="translate(120 0) scale(-1 1)" ${f(m)}/>`;
+  const ell = (cx, cy, rx, ry, m, rot = 0) => `<ellipse cx="${cx}" cy="${cy}" rx="${rx}" ry="${ry}" ${rot ? `transform="rotate(${rot} ${cx} ${cy})"` : ''} ${m ? f(m) : n}/><ellipse cx="${120 - cx}" cy="${cy}" rx="${rx}" ry="${ry}" ${rot ? `transform="rotate(${-rot} ${120 - cx} ${cy})"` : ''} ${m ? f(m) : n}/>`;
+  const base = `<ellipse cx="60" cy="12" rx="7.5" ry="9" ${n}/><rect x="56" y="19" width="8" height="8" rx="3" ${n}/>
+    ${ell(29.5, 72, 4, 11, null, 8)}<path d="M50 77 H70 L72 86 H48 Z" ${n}/>`;
+  const front = `<g>${base}
+    ${mirror('M55 23 Q49 25 44 28.5 L51 28.5 Q55 27 56.5 24 Z', 'nacken')}
+    ${ell(36.5, 35, 4.5, 6.8, 'schulter_seite', 12)}${ell(42.5, 32.5, 4.3, 5.6, 'schulter_vorne')}
+    ${mirror('M47 28 H59 V45 Q52 48 46.5 44 Q44 35 47 28 Z', 'brust')}
+    ${ell(33.5, 50, 4.8, 10, 'bizeps', 10)}
+    <rect x="50" y="49" width="20" height="28" rx="7" ${f('bauch')}/><path d="M60 50 V76 M51 58.5 H69 M51 67.5 H69" ${cut}/>
+    ${mirror('M48 78 L57 80 L52.5 88 Z', 'hueftbeuger')}
+    ${ell(44, 86, 3.4, 6.5, 'abduktoren', 8)}
+    ${ell(52, 104, 6.6, 15, 'quadrizeps')}${ell(57.6, 100, 2.4, 10, 'adduktoren')}
+    ${ell(52, 131, 4.6, 11)}</g>`;
+  const back = `<g transform="translate(120 0)">${base}
+    <path d="M60 20 L70 28.5 L60 38 L50 28.5 Z" ${f('nacken')}/>
+    ${ell(40, 33, 6.5, 6.2, 'schulter_hinten')}
+    <path d="M50 30.5 L60 39.5 L70 30.5 L72 43 L60 49 L48 43 Z" ${f('oberer_ruecken')}/>
+    ${mirror('M46 41 L57 50 L56 70 Q49 64 44.5 50 Z', 'lat')}
+    <path d="M57.5 52 H62.5 L64 77 H56 Z" ${f('unterer_ruecken')}/>
+    ${ell(33.5, 50, 4.8, 10, 'trizeps', 10)}
+    ${ell(54, 86, 7, 6.5, 'gesaess')}
+    ${ell(53, 107, 7, 13, 'beinbeuger')}
+    ${ell(52, 131, 5, 11, 'waden')}</g>`;
+  return `<svg class="bodyfig" viewBox="0 0 240 158" role="img" aria-label="Erholung der Muskeln, vorne und hinten">${front}${back}
+    <text x="60" y="155" text-anchor="middle">vorne</text><text x="180" y="155" text-anchor="middle">hinten</text></svg>`;
+}
+
+function recoveryCard() {
+  const rec = recoveryByMuscle();
+  const trained = Object.keys(MUSCLES).filter(m => rec[m].since).sort((a, b) => rec[a].pct - rec[b].pct);
+  const tired = trained.filter(m => rec[m].pct < 100);
+  return `<div class="card recovery">
+    ${bodyFigure(rec)}
+    ${tired.length ? `<div class="rec-list">${tired.map(m => `<button class="rec-row" data-mus="${m}"><span class="rdot" style="background:${recColor(rec[m].pct)}"></span><span>${MUSCLES[m].label}</span><span class="muted small">${agoText(rec[m].since)}</span><b>${rec[m].pct} %</b></button>`).join('')}</div>
+      <p class="small muted" style="margin:0">Alle anderen Muskeln sind erholt.</p>`
+      : '<p class="small muted" style="margin:0">Alle Muskeln sind erholt – freie Wahl.</p>'}
+    <p class="tiny-hint" style="margin:0">Muskel antippen für passende Übungen. Richtwert aus Zeit seit dem Training und Belastung – hör auch auf deinen Körper.</p>
+  </div>`;
+}
+function bindRecovery(root = document) {
+  $$('.bodyfig .mus, [data-mus]', root).forEach(el => el.addEventListener('click', () => muscleSheet(el.dataset.m || el.dataset.mus)));
+}
+
+// Details zu einem Muskel: Erholung und passende Übungen
+function muscleSheet(m) {
+  const rec = recoveryByMuscle()[m];
+  const active = db.activeSession();
+  const list = allExercises().map(e => ({ e, w: musclesOf(e)[m] || 0 })).filter(x => x.w > 0).sort((a, b) => b.w - a.w || a.e.name.localeCompare(b.e.name));
+  openSheet(`<div class="sheet-grip"></div>
+    <div class="row between"><p class="eyebrow" style="margin:0">${GROUPS[MUSCLES[m].group].label}</p><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    <h2 class="h-display h-xl" style="margin:4px 0 12px">${MUSCLES[m].label}</h2>
+    <div class="info-box row" style="gap:10px"><span class="rdot" style="background:${recColor(rec.pct)};width:12px;height:12px;margin:0"></span>
+      <div><b>${rec.since ? `${rec.pct} % erholt` : 'Erholt'}</b><div class="small muted">${rec.since ? `Zuletzt belastet ${agoText(rec.since)}` : 'Nicht in den letzten 7 Tagen trainiert'}</div></div></div>
+    <div class="section"><p class="eyebrow">Passende Übungen</p>
+      ${list.length ? list.map(({ e, w }) => {
+        const cur = currentLabel(e);
+        const inSession = active?.entries.some(x => x.exId === e.id);
+        return `<button class="tpl-item" data-ex="${e.id}" style="width:100%;text-align:left">${img(e)}<div><div style="font-weight:600">${esc(e.name)}</div><div class="small muted">${w >= 1 ? 'Hauptmuskel' : 'hilft mit'}${cur ? ` · ${esc(cur.main)}` : ''}</div></div><span class="small ${active && !inSession ? 'lime' : 'muted'}">${active ? (inSession ? 'im Training' : '+ dazu') : '›'}</span></button>`;
+      }).join('') : '<p class="muted small">Keine Übung im Katalog trainiert diesen Muskel.</p>'}
+    </div>`, body => {
+    $$('[data-ex]', body).forEach(b => b.onclick = () => {
+      const id = b.dataset.ex;
+      if (active && !active.entries.some(x => x.exId === id)) { active.entries.push(newEntry(id)); db.saveSession(active); closeSheet(); go('training'); }
+      else exerciseSheet(id);
+    });
   });
 }
 
@@ -438,6 +580,16 @@ function renderTraining() {
     } else if (a === 'delset') {
       entry.sets.pop(); if (!entry.sets.length) s.entries.splice(ei, 1);
       db.saveSession(s); renderTraining();
+    } else if (a === 'warm') {
+      const set = entry.sets[si]; set.warm = !set.warm;
+      // Aufwärmen mit etwa der Hälfte des Arbeitsgewichts vorschlagen
+      const step = exObj.step || 2.5;
+      if (set.warm && !set.done && Number(set.w) > 0) set.w = Math.max(0, Math.round(Number(set.w) * 0.5 / step) * step);
+      if (!set.warm && !set.done) { const ref = entry.sets.find(x => !x.warm && x !== set && Number(x.w) > 0); if (ref) set.w = ref.w; }
+      if (set.warm && !prefs.warmHintSeen) { prefs.warmHintSeen = true; savePrefs(); }
+      db.saveSession(s); renderTraining();
+    } else if (a === 'note') {
+      noteSheet(entry.exId, renderTraining);
     } else if (a === 'info') {
       exerciseSheet(entry.exId);
     }
@@ -456,16 +608,18 @@ function entryHtml(e, i, s, goal, level) {
   const targetTxt = cardio ? '' : `<div class="small muted" style="margin-top:4px">Ziel: ${rec.sets || ''} × ${rec.repMin}–${rec.repMax} Wdh · ${rec.rest} s Pause</div>`;
   const f1 = cardio ? 'min' : 'w', f2 = cardio ? 'lvl' : 'r';
   const l1 = cardio ? 'Minuten' : 'Gewicht kg', l2 = cardio ? 'Stufe' : 'Wdh';
+  const note = db.note(e.exId);
+  let workNo = 0;
   return `<div class="ex-block ${e.sets.length && e.sets.every(x => x.done) ? 'complete' : ''}">
     <div class="ex-top">
       <button class="ex-thumb" data-a="info" data-ei="${i}" aria-label="Details zu ${esc(exObj.name)}">${img(exObj)}</button>
-      <div><h3 class="ex-title">${esc(exObj.name)}</h3><div class="last-time">${lastTxt}</div>${targetTxt}</div>
+      <div><h3 class="ex-title">${esc(exObj.name)}</h3><div class="last-time">${lastTxt}</div>${targetTxt}<button class="note-line ${note ? 'has' : ''}" data-a="note" data-ei="${i}">${ICON.edit} ${note ? esc(note) : 'Notiz hinzufügen'}</button></div>
     </div>
     <div class="coach ${rec.kind}"><span class="badge">${badge}</span><span>${esc(rec.text)}</span></div>
     <div class="sets">
       <div class="set-head"><span>#</span><span style="text-align:center">${l1}</span><span style="text-align:center">${l2}</span><span></span></div>
       ${e.sets.map((st, si) => `${st.rest ? `<div class="rest-note">${ICON.clock} ${fmtSec(st.rest)} min Pause</div>` : ''}<div class="set-row ${st.done ? 'done' : ''}">
-        <span class="set-no">${si + 1}</span>
+        ${cardio ? `<span class="set-no">${si + 1}</span>` : `<button class="set-no ${st.warm ? 'warm' : ''}" data-a="warm" data-ei="${i}" data-si="${si}" aria-label="Satz ${si + 1}: als Aufwärmsatz markieren" aria-pressed="${!!st.warm}">${st.warm ? 'A' : ++workNo}</button>`}
         ${stepper(i, si, f1, st[f1])}
         ${stepper(i, si, f2, st[f2])}
         <button class="check ${st.done ? 'on' : ''}" data-a="done" data-ei="${i}" data-si="${si}" aria-label="Satz ${si + 1} erledigt">${ICON.check}</button>
@@ -474,6 +628,7 @@ function entryHtml(e, i, s, goal, level) {
         <button class="btn btn-sm" data-a="addset" data-ei="${i}">${ICON.plus} Satz</button>
         <button class="btn btn-sm btn-ghost" data-a="delset" data-ei="${i}">− Satz</button>
       </div>
+      ${cardio || e.sets.some(x => x.warm) || prefs.warmHintSeen ? '' : '<p class="tiny-hint">Tipp: Satznummer antippen = Aufwärmsatz. Zählt nicht in Statistik und Steigerung.</p>'}
     </div>
   </div>`;
 }
@@ -516,18 +671,18 @@ function finishSession(s) {
   s.finished = true; s.end = new Date().toISOString();
   db.saveSession(s);
   stopRest();
-  const vol = s.entries.reduce((a, e) => a + e.sets.filter(x => x.done).reduce((b, x) => b + (x.w || 0) * (x.r || 0), 0), 0);
+  const vol = s.entries.reduce((a, e) => a + e.sets.filter(isWork).reduce((b, x) => b + (x.w || 0) * (x.r || 0), 0), 0);
   const mins = Math.round((new Date(s.end) - new Date(s.date)) / 60000);
   const prs = s.entries.filter(e => {
     const prev = db.historyFor(e.exId, s.id);
-    const w = Math.max(...e.sets.filter(x => x.done).map(x => x.w || 0));
+    const w = Math.max(0, ...e.sets.filter(isWork).map(x => x.w || 0));
     return w > 0 && prev.length && w > Math.max(...prev.flatMap(h => h.sets.map(x => x.w || 0)));
   });
   route.after = () => openSheet(`<div class="sheet-grip"></div>
     <span class="tag">Geschafft</span>
     <h2 class="h-display h-xl" style="margin:12px 0 16px">Starke<br>Einheit.</h2>
-    <div class="stats"><div class="stat"><div class="v">${mins}</div><div class="l">Minuten</div></div><div class="stat"><div class="v">${done}</div><div class="l">Sätze</div></div><div class="stat"><div class="v">${(vol / 1000).toLocaleString('de-DE', { maximumFractionDigits: 1 })} t</div><div class="l">Bewegt</div></div></div>
-    ${prs.length ? `<div class="section"><p class="eyebrow">Neue Bestwerte</p>${prs.map(e => `<div class="pr-row">${img(ex(e.exId))}<div style="font-weight:600">${esc(ex(e.exId).name)}</div><div class="num lime" style="font-size:22px">${fmtKg(Math.max(...e.sets.map(x => x.w || 0)))} kg</div></div>`).join('')}</div>` : ''}
+    <div class="stats"><div class="stat"><div class="v">${mins}</div><div class="l">Minuten</div></div><div class="stat"><div class="v">${s.entries.reduce((a, e) => a + e.sets.filter(isWork).length, 0)}</div><div class="l">Sätze</div></div><div class="stat"><div class="v">${(vol / 1000).toLocaleString('de-DE', { maximumFractionDigits: 1 })} t</div><div class="l">Bewegt</div></div></div>
+    ${prs.length ? `<div class="section"><p class="eyebrow">Neue Bestwerte</p>${prs.map(e => `<div class="pr-row">${img(ex(e.exId))}<div style="font-weight:600">${esc(ex(e.exId).name)}</div><div class="num lime" style="font-size:22px">${fmtKg(Math.max(0, ...e.sets.filter(isWork).map(x => x.w || 0)))} kg</div></div>`).join('')}</div>` : ''}
     <button class="btn btn-lime btn-block section" data-close>Schließen</button>`);
   go('home');
 }
@@ -571,6 +726,8 @@ function exerciseSheet(id) {
     <div class="sheet-hero">${img(e)}<button class="icon-btn close" data-close aria-label="Schließen">${ICON.x}</button></div>
     <span class="tag" style="background:${GROUPS[e.group].color}">${GROUPS[e.group].label}${e.equip ? ` · ${esc(e.equip)}` : ''}</span>
     <h2 class="h-display h-xl" style="margin:10px 0 14px">${esc(e.name)}</h2>
+    ${(() => { const ms = Object.entries(musclesOf(e)).sort((a, b) => b[1] - a[1]); const r = recoveryByMuscle(); return ms.length ? `<div class="mus-chips">${ms.map(([m, w]) => `<button class="mus-chip ${w >= 1 ? 'main' : ''}" data-mus="${m}"><span class="rdot" style="background:${recColor(r[m].pct)}"></span>${MUSCLES[m].label}</button>`).join('')}</div>` : ''; })()}
+    <button class="note-line ${db.note(id) ? 'has' : ''}" id="enote" style="margin:0 0 12px">${ICON.edit} ${db.note(id) ? esc(db.note(id)) : 'Notiz hinzufügen'}</button>
     <div class="kv">
       ${e.type === 'cardio'
         ? `<div><b>${t.minutes}</b><span>Minuten</span></div><div><b>${hist.length}</b><span>Einheiten</span></div><div><b>${hist[0] ? fmtDate(hist[0].date) : '–'}</b><span>Zuletzt</span></div>`
@@ -581,9 +738,27 @@ function exerciseSheet(id) {
       ${hist.length ? hist.slice(0, 8).map(h => `<div class="pr-row" style="grid-template-columns:70px 1fr"><span class="muted small">${fmtDate(h.date)}</span><span>${esc(setsSummary(h.sets, e))}</span></div>`).join('') : '<p class="muted small">Noch keine Einträge. Nach dem ersten Training siehst du hier deinen Verlauf.</p>'}
     </div>
     ${active && !active.entries.some(x => x.exId === id) ? `<button class="btn btn-lime btn-block section" id="addto">${ICON.plus} Zum laufenden Training</button>` : ''}`, body => {
+    $('#enote', body).onclick = () => noteSheet(id, () => exerciseSheet(id));
+    bindRecovery(body);
     $('#addto', body)?.addEventListener('click', () => {
       active.entries.push(newEntry(id)); db.saveSession(active); closeSheet(); go('training');
     });
+  });
+}
+
+// Notiz zu einer Übung, z. B. Sitzeinstellung oder Griff. Erscheint bei jedem Training.
+function noteSheet(exId, after) {
+  const e = ex(exId);
+  openSheet(`<div class="sheet-grip"></div>
+    <p class="eyebrow">Notiz</p><h2 class="h-display h-lg" style="margin-bottom:14px">${esc(e.name)}</h2>
+    <textarea id="ntxt" class="input textarea" rows="3" maxlength="200" placeholder="z. B. Sitz Stufe 4, Rückenlehne 2, enger Griff">${esc(db.note(exId))}</textarea>
+    <div class="row" style="margin-top:12px">
+      <button class="btn btn-lime" id="nsave" style="flex:1">Speichern</button>
+      ${db.note(exId) ? '<button class="btn btn-ghost" id="ndel">Löschen</button>' : ''}
+    </div>`, body => {
+    const ta = $('#ntxt', body); setTimeout(() => ta.focus(), 250);
+    $('#nsave', body).onclick = () => { db.setNote(exId, ta.value.trim()); closeSheet(); toast('Notiz gespeichert'); after?.(); };
+    $('#ndel', body)?.addEventListener('click', () => { db.setNote(exId, ''); closeSheet(); after?.(); });
   });
 }
 
@@ -602,10 +777,13 @@ function currentLabel(e) {
 function exercisePicker(onPick, exclude = [], cta = 'Hinzufügen', single = false) {
   let g = 'alle';
   const picked = [];
+  const mrec = recoveryByMuscle(), grec = recoveryByGroup(mrec);
+  const tiredList = Object.keys(MUSCLES).filter(m => mrec[m].since && mrec[m].pct < 75).sort((a, b) => mrec[a].pct - mrec[b].pct);
   openSheet(`<div class="sheet-grip"></div>
     <div class="row between" style="margin-bottom:12px"><h2 class="h-display h-lg">${single ? 'Was machst du jetzt?' : 'Übungen wählen'}</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
     <div class="search-wrap">${ICON.search}<input class="search" id="pq" placeholder="Latzug" autocomplete="off" aria-label="Übung suchen"></div>
-    <div class="chips" id="pchips"><button class="chip on" data-g="alle">Alle</button>${Object.entries(GROUPS).map(([k, v]) => `<button class="chip" data-g="${k}"><span class="dot" style="background:${v.color}"></span>${v.label}</button>`).join('')}</div>
+    ${single && tiredList.length ? `<p class="small muted rec-hint">Erholt sich noch: ${tiredList.map(m => `<span class="nowrap"><span class="rdot" style="background:${recColor(mrec[m].pct)}"></span>${MUSCLES[m].label} ${mrec[m].pct} %</span>`).join(', ')}<br>Alles andere ist erholt.</p>` : ''}
+    <div class="chips" id="pchips"><button class="chip on" data-g="alle">Alle</button>${Object.entries(GROUPS).map(([k, v]) => `<button class="chip" data-g="${k}"><span class="dot" style="background:${v.color}"></span>${v.label}${grec[k] && grec[k].pct < 100 ? `<span class="chip-rec" style="color:${recColor(grec[k].pct)}">${grec[k].pct} %</span>` : ''}</button>`).join('')}</div>
     <div class="grid3 ${single ? 'single' : ''}" id="plist"></div>
     ${single ? '' : '<div class="picker-foot"><button class="btn btn-lime btn-block" id="pgo"></button></div>'}`, body => {
     const foot = () => {
@@ -620,7 +798,8 @@ function exercisePicker(onPick, exclude = [], cta = 'Hinzufügen', single = fals
         .map(e => {
           const cur = currentLabel(e);
           const n = picked.indexOf(e.id) + 1;
-          return `<button class="pick ${n ? 'on' : ''}" data-id="${e.id}">${img(e)}<span class="pick-n">${n || ''}</span>
+          const r = exerciseRecovery(e, mrec);
+          return `<button class="pick ${n ? 'on' : ''}" data-id="${e.id}">${img(e)}<span class="pick-n">${n || ''}</span>${r !== null && r < 90 ? `<span class="pick-rec" style="background:${recColor(r)}" title="Hauptmuskel zu ${r} % erholt">${r} %</span>` : ''}
             <span class="pick-name">${esc(e.name)}</span>
             <span class="pick-cur">${cur ? `<b>${esc(cur.main)}</b> ${esc(cur.sub)}` : '<span class="muted">Noch nicht gemacht</span>'}</span></button>`;
         }).join('');
@@ -797,19 +976,22 @@ function templateSheet(id) {
 
 // ---------- Fortschritt ----------
 let progEx = null, progTab = 'trainings';
-const sessionVolume = s => s.entries.reduce((b, en) => b + en.sets.filter(x => x.done).reduce((c, x) => c + (x.w || 0) * (x.r || 0), 0), 0);
+const isWork = x => x.done && !x.warm;
+const sessionVolume = s => s.entries.reduce((b, en) => b + en.sets.filter(isWork).reduce((c, x) => c + (x.w || 0) * (x.r || 0), 0), 0);
 const fmtTons = kg => `${(kg / 1000).toLocaleString('de-DE', { maximumFractionDigits: 1 })} t`;
 const sessionName = s => (s.templateId && db.plan()?.templates[s.templateId]?.name) || 'Freies Training';
 const sessionMinutes = s => s.end ? Math.max(1, Math.round((new Date(s.end) - new Date(s.date)) / 60000)) : null;
 
 function renderFortschritt() {
   const sessions = db.sessions().filter(s => s.finished);
-  if (!sessions.length) {
-    view.innerHTML = `${topBar('Fortschritt', 'Deine Entwicklung')}<div class="hero hero-rest"><span class="tag">Noch leer</span><h2 class="h-display h-xl" style="margin:14px 0 8px">Erste Einheit<br>zählt.</h2><p class="muted" style="margin:0">Nach deinem ersten Training siehst du hier alle Trainings, Kurven, Bestwerte und dein Wochenvolumen.</p></div>`;
-    bindTop(); return;
-  }
-  const seg = `<div class="seg" id="ptab" style="margin-bottom:14px"><button class="${progTab === 'trainings' ? 'on' : ''}" data-v="trainings">Trainings</button><button class="${progTab === 'statistik' ? 'on' : ''}" data-v="statistik">Statistik</button></div>`;
+  const tabs = [['trainings', 'Trainings'], ['statistik', 'Statistik'], ['koerper', 'Körper']];
+  const seg = `<div class="seg" id="ptab" style="margin-bottom:14px">${tabs.map(([k, l]) => `<button class="${progTab === k ? 'on' : ''}" data-v="${k}">${l}</button>`).join('')}</div>`;
   const bindSeg = () => $$('#ptab button').forEach(b => b.onclick = () => { progTab = b.dataset.v; renderFortschritt(); });
+  if (progTab === 'koerper') { renderBody(seg); bindSeg(); return; }
+  if (!sessions.length) {
+    view.innerHTML = `${topBar('Fortschritt', 'Deine Entwicklung')}${seg}<div class="hero hero-rest"><span class="tag">Noch leer</span><h2 class="h-display h-xl" style="margin:14px 0 8px">Erste Einheit<br>zählt.</h2><p class="muted" style="margin:0">Nach deinem ersten Training siehst du hier alle Trainings, Kurven, Bestwerte und dein Wochenvolumen.</p></div>`;
+    bindTop(); bindSeg(); return;
+  }
   if (progTab === 'trainings') { renderTrainings(sessions, seg); bindSeg(); return; }
 
   const trained = [...new Set(sessions.flatMap(s => s.entries.map(e => e.exId)))].map(ex).filter(e => e && e.type !== 'cardio');
@@ -831,7 +1013,7 @@ function renderFortschritt() {
   const vols = weeks.map((d, i) => {
     const end = new Date(d); end.setDate(end.getDate() + 7);
     return sessions.filter(s => new Date(s.date) >= d && new Date(s.date) < end)
-      .reduce((a, s) => a + s.entries.reduce((b, en) => b + en.sets.filter(x => x.done).reduce((c, x) => c + (x.w || 0) * (x.r || 0), 0), 0), 0);
+      .reduce((a, s) => a + sessionVolume(s), 0);
   });
   const vmax = Math.max(1, ...vols);
 
@@ -880,7 +1062,7 @@ function renderTrainings(sessions, seg) {
         <div class="section-head"><h2 class="h-display h-md">${label}</h2><span class="small muted">${fmtDate(from)} – ${fmtDate(to)} · ${list.length} ${list.length === 1 ? 'Training' : 'Trainings'} · ${fmtTons(list.reduce((a, s) => a + sessionVolume(s), 0))}</span></div>
         <div class="stack">${list.map(s => {
           const d = new Date(s.date); const mins = sessionMinutes(s);
-          const sets = s.entries.reduce((a, e) => a + e.sets.filter(x => x.done).length, 0);
+          const sets = s.entries.reduce((a, e) => a + e.sets.filter(isWork).length, 0);
           return `<button class="session-card" data-sid="${s.id}">
             <span class="cal"><span>${WEEKDAYS[todayIdx(d)]}</span><b>${d.getDate()}</b></span>
             <span><span class="sn">${esc(sessionName(s))}</span><span class="small muted">${mins ? `${mins} min · ` : ''}${s.entries.length} Übungen · ${sets} Sätze</span></span>
@@ -896,7 +1078,7 @@ function renderTrainings(sessions, seg) {
 function sessionSheet(id) {
   const s = db.sessions().find(x => x.id === id);
   if (!s) return;
-  const sets = s.entries.flatMap(e => e.sets.filter(x => x.done));
+  const sets = s.entries.flatMap(e => e.sets.filter(isWork));
   const rests = sets.map(x => x.rest).filter(Boolean);
   const avgRest = rests.length ? rests.reduce((a, b) => a + b, 0) / rests.length : null;
   const mins = sessionMinutes(s);
@@ -914,13 +1096,364 @@ function sessionSheet(id) {
       const cardio = exObj.type === 'cardio';
       return `<div class="hist-ex">
         <div class="row" style="gap:10px;margin-bottom:6px">${img(exObj)}<b>${esc(exObj.name)}</b></div>
-        ${e.sets.filter(x => x.done).map((x, i) => `<div class="hist-set"><span class="muted">${i + 1}</span><span>${cardio ? `${x.min || 0} min${x.lvl ? ` · Stufe ${x.lvl}` : ''}` : `${fmtKg(x.w)} kg × ${x.r || 0}`}</span><span class="muted small">${x.rest ? `${fmtSec(x.rest)} min Pause davor` : ''}</span></div>`).join('')}
+        ${(n => e.sets.filter(x => x.done).map(x => `<div class="hist-set ${x.warm ? 'warm' : ''}"><span class="muted">${x.warm ? 'A' : ++n}</span><span>${cardio ? `${x.min || 0} min${x.lvl ? ` · Stufe ${x.lvl}` : ''}` : `${fmtKg(x.w)} kg × ${x.r || 0}`}</span><span class="muted small">${x.warm ? 'Aufwärmen' : ''}${x.warm && x.rest ? ' · ' : ''}${x.rest ? `${fmtSec(x.rest)} min Pause davor` : ''}</span></div>`).join(''))(0)}
       </div>`;
     }).join('')}
     <button class="btn btn-block btn-danger section" id="sdel" style="background:transparent">Training löschen</button>`, body => {
     $('#sdel', body).onclick = () => {
       if (!confirm('Dieses Training endgültig löschen? Die Werte fehlen danach auch im Verlauf und bei den Empfehlungen.')) return;
       db.deleteSession(id); closeSheet(); toast('Training gelöscht'); renderFortschritt();
+    };
+  });
+}
+
+// ---------- Tagebuch: Zyklus, Essen, Beschwerden ----------
+let diaryTab = 'zyklus', calMonth = null, exportMonths = 3;
+const MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+const fmtKey = k => fmtDate(parseKey(k));
+const PHASE_HINT = {
+  'Menstruation': 'Viele fühlen sich jetzt weniger belastbar – lockeres Training ist völlig in Ordnung.',
+  'Follikelphase': 'Energie steigt oft an – gute Zeit für intensive Einheiten.',
+  'Fruchtbare Tage': 'Rund um den Eisprung ist die Kraft bei vielen am höchsten.',
+  'Lutealphase': 'Gegen Ende können Müdigkeit und Heißhunger zunehmen – auf ausreichend Schlaf achten.',
+};
+
+function cycleSummaryHtml(info, compact = false) {
+  const today = todayKey();
+  if (!info.hasData) return `<p class="muted" style="margin:0">Trag den ersten Tag deiner nächsten Periode ein. Ab dann schätzt die App deinen Zyklus und lernt mit jedem weiteren Zyklus dazu.</p>`;
+  const st = dayStatus(info, db.diary(), today);
+  const f = info.currentFertile;
+  const fertileNow = f && diffDays(f.from, today) >= 0 && diffDays(today, f.to) >= 0;
+  const nextTxt = info.late
+    ? `Periode laut Schätzung <b>${info.late} ${info.late === 1 ? 'Tag' : 'Tage'} überfällig</b>`
+    : `Nächste Periode in <b>ca. ${info.daysUntil} ${info.daysUntil === 1 ? 'Tag' : 'Tagen'}</b> · ${fmtKey(addDays(info.nextStart, -info.range))} – ${fmtKey(addDays(info.nextStart, info.range))}`;
+  return `<div class="row between" style="align-items:flex-start"><div><p class="eyebrow">${esc(st.phase || '')}</p><div class="h-display h-xl">Zyklustag ${info.cycleDay}</div></div>${st.flow ? `<span class="tag" style="background:rgba(210,122,98,.18);color:var(--hot)">Periode · ${FLOW[st.flow]}</span>` : ''}</div>
+    <div class="cycle-facts">
+      <div><span class="rdot" style="background:var(--hot)"></span>${nextTxt}</div>
+      ${f ? `<div><span class="rdot" style="background:var(--ok)"></span>${fertileNow ? '<b>Heute fruchtbar</b> · bis ' + fmtKey(f.to) : `Fruchtbare Tage: <b>${fmtKey(f.from)} – ${fmtKey(f.to)}</b>`}</div>` : ''}
+      ${compact ? '' : `<div class="muted small">${info.used ? `Gelernt aus ${info.used} ${info.used === 1 ? 'Zyklus' : 'Zyklen'} · Ø ${info.avgLen} Tage · Periode Ø ${info.avgPeriod} Tage` : `Noch Standardwerte (28 Tage) – wird mit jedem Zyklus genauer`}</div>`}
+    </div>
+    ${!compact && st.phase ? `<p class="small muted" style="margin:10px 0 0">${PHASE_HINT[st.phase]}</p>` : ''}`;
+}
+
+function renderTagebuch() {
+  const diary = db.diary();
+  const info = cycleInfo(diary);
+  const seg = `<div class="seg" id="dtab" style="margin-bottom:14px">${[['zyklus', 'Kalender'], ['auswertung', 'Auswertung'], ['export', 'Export']].map(([k, l]) => `<button class="${diaryTab === k ? 'on' : ''}" data-v="${k}">${l}</button>`).join('')}</div>`;
+  let body = '';
+  if (diaryTab === 'zyklus') body = diaryCycleView(diary, info);
+  else if (diaryTab === 'auswertung') body = cycleAnalysisView(diary, info);
+  else body = diaryExportView(diary);
+  view.innerHTML = `${topBar('Zyklus', fmtDateLong(new Date()))}${seg}${body}`;
+  bindTop();
+  $$('#dtab button').forEach(b => b.onclick = () => { diaryTab = b.dataset.v; renderTagebuch(); });
+  $$('[data-day]').forEach(b => b.onclick = () => diaryDaySheet(b.dataset.day));
+  $('#calPrev')?.addEventListener('click', () => { calMonth.setMonth(calMonth.getMonth() - 1); renderTagebuch(); });
+  $('#calNext')?.addEventListener('click', () => { calMonth.setMonth(calMonth.getMonth() + 1); renderTagebuch(); });
+  bindExport(renderTagebuch);
+}
+
+function bindExport(rerender) {
+  $$('[data-range]').forEach(b => b.onclick = () => { exportMonths = Number(b.dataset.range); rerender(); });
+  $('#xlsx')?.addEventListener('click', e => runExport(e.currentTarget, 'xlsx'));
+  $('#pdf')?.addEventListener('click', e => runExport(e.currentTarget, 'pdf'));
+}
+
+// ---------- Essen (eigener Reiter) ----------
+// Ohne eigene Einstellung folgt "Essen" dem Zyklus-Schalter (so bleibt es für bisherige Nutzerinnen sichtbar)
+function mealsEnabled() { const v = db.setting('meals'); return v === undefined ? !!db.setting('diary') : !!v; }
+
+function mealHomeCard() {
+  const d = normDay(db.diaryDay(todayKey()));
+  const done = MEALS.filter(m => d.meals[m.k].text).length;
+  return `<div class="section"><div class="section-head"><h2 class="h-display h-md">Essen</h2><a class="small muted" href="#/essen">Verlauf ›</a></div>
+    <a class="card meal-home" id="mealHome" href="#/essen">
+      ${MEALS.map(m => { const x = d.meals[m.k]; return `<div class="meal-home-row"><span class="meal-lbl">${m.label}</span><span class="ellipsis ${x.text ? '' : 'muted'}">${x.text ? esc(x.text) : 'noch offen'}</span>${x.tags.length ? `<b style="color:var(--hot)">${x.tags.length}</b>` : x.text ? '<b class="lime">✓</b>' : '<b></b>'}</div>`; }).join('')}
+      <div class="small lime" style="margin-top:10px">${ICON.edit} ${done === 3 ? 'Heute ansehen' : 'Mahlzeit eintragen'}</div>
+    </a></div>`;
+}
+let mealTab = 'tag', mealDay = null, mealSaveTimer = null;
+const dayLabel = k => { const t = todayKey(); return k === t ? 'Heute' : k === addDays(t, -1) ? 'Gestern' : fmtDateLong(parseKey(k)); };
+
+function mealCardHtml(m, x) {
+  const open = x.tags.length || x.note;
+  return `<div class="card diary-card" data-meal="${m.k}">
+    <label class="diary-h" for="m_${m.k}">${m.label}</label>
+    <textarea id="m_${m.k}" class="input textarea" rows="2" placeholder="${m.hint}">${esc(x.text)}</textarea>
+    <button class="comp-toggle ${open ? 'open' : ''}" data-open="${m.k}"><span>Beschwerden danach</span><b>${x.tags.length || ''}</b></button>
+    <div class="comp-box" id="cb_${m.k}" ${open ? '' : 'hidden'}>
+      <div class="tag-pick">${MEAL_COMPLAINTS.map(t => `<button class="mus-chip ${x.tags.includes(t) ? 'on' : ''}" data-g="${m.k}" data-t="${esc(t)}">${esc(t)}</button>`).join('')}</div>
+      <input id="mn_${m.k}" class="input" style="margin-top:8px" placeholder="Notiz, z. B. ca. 1 Std. danach" value="${esc(x.note)}">
+    </div>
+  </div>`;
+}
+
+// Speichert die Mahlzeiten eines Tages; Zyklus-Angaben des Tages bleiben unberührt
+function bindMealCards(root, k) {
+  const tags = Object.fromEntries(MEALS.map(m => [m.k, new Set(normDay(db.diaryDay(k)).meals[m.k].tags)]));
+  const status = $('#mealStatus', root);
+  const save = () => {
+    clearTimeout(mealSaveTimer); mealSaveTimer = null;
+    const e = { ...db.diaryDay(k) };
+    for (const m of MEALS) { e[m.k] = $(`#m_${m.k}`, root).value; e[m.k + 'Tags'] = [...tags[m.k]]; e[m.k + 'Note'] = $(`#mn_${m.k}`, root).value; }
+    db.setDiaryDay(k, e);
+    if (status) { status.textContent = 'Gespeichert'; status.classList.add('ok'); }
+  };
+  const later = () => { if (status) { status.textContent = 'Speichert …'; status.classList.remove('ok'); } clearTimeout(mealSaveTimer); mealSaveTimer = setTimeout(save, 600); };
+  $$('textarea, input', root).forEach(el => { el.addEventListener('input', later); el.addEventListener('blur', () => mealSaveTimer && save()); });
+  $$('[data-g]', root).forEach(b => b.onclick = () => {
+    const set = tags[b.dataset.g]; const t = b.dataset.t;
+    set.has(t) ? set.delete(t) : set.add(t); b.classList.toggle('on', set.has(t));
+    $(`[data-open="${b.dataset.g}"] b`, root).textContent = set.size || '';
+    save();
+  });
+  $$('[data-open]', root).forEach(b => b.onclick = () => { const box = $(`#cb_${b.dataset.open}`, root); box.hidden = !box.hidden; b.classList.toggle('open', !box.hidden); });
+  return save;
+}
+
+function renderEssen() {
+  if (mealSaveTimer) { clearTimeout(mealSaveTimer); mealSaveTimer = null; }
+  const diary = db.diary();
+  const seg = `<div class="seg" id="mtab" style="margin-bottom:14px">${[['tag', 'Tag'], ['auswertung', 'Auswertung'], ['export', 'Export']].map(([k, l]) => `<button class="${mealTab === k ? 'on' : ''}" data-v="${k}">${l}</button>`).join('')}</div>`;
+  let body = '';
+  if (mealTab === 'tag') body = mealDayView(diary);
+  else if (mealTab === 'auswertung') body = mealAnalysisView(diary, cycleInfo(diary));
+  else body = diaryExportView(diary);
+  view.innerHTML = `${topBar('Essen', fmtDateLong(new Date()))}${seg}${body}`;
+  bindTop();
+  let flush = null;
+  if (mealTab === 'tag') {
+    const k = mealDay || todayKey();
+    flush = bindMealCards($('#mealCards'), k);
+    $('#mPrev').onclick = () => { flush(); mealDay = addDays(k, -1); renderEssen(); };
+    $('#mNext').onclick = () => { if (k < todayKey()) { flush(); mealDay = addDays(k, 1); renderEssen(); } };
+    $$('[data-mday]').forEach(b => b.onclick = () => { flush(); mealDay = b.dataset.mday; renderEssen(); window.scrollTo(0, 0); });
+  }
+  $$('#mtab button').forEach(b => b.onclick = () => { flush?.(); mealTab = b.dataset.v; renderEssen(); });
+  bindExport(renderEssen);
+}
+
+function mealDayView(diary) {
+  const today = todayKey(); const k = mealDay || today;
+  const d = normDay(diary[k]);
+  const st = db.setting('diary') ? dayStatus(cycleInfo(diary), diary, k) : {};
+  const recent = Object.keys(diary).filter(x => x !== k && x <= today && MEALS.some(m => diary[x][m.k])).sort().reverse().slice(0, 10);
+  return `<div class="card row between" style="padding:10px 12px">
+      <button class="icon-btn" id="mPrev" aria-label="Vortag">${ICON.back}</button>
+      <div style="text-align:center"><div class="h-display h-md">${dayLabel(k)}</div><div class="small muted">${[k === today || k === addDays(today, -1) ? fmtDate(parseKey(k)) : '', st.cycleDay ? `Zyklustag ${st.cycleDay}` : ''].filter(Boolean).join(' · ')}</div></div>
+      <button class="icon-btn" id="mNext" aria-label="Nächster Tag" style="transform:scaleX(-1)" ${k >= today ? 'disabled' : ''}>${ICON.back}</button>
+    </div>
+    <div class="stack section" id="mealCards">${MEALS.map(m => mealCardHtml(m, d.meals[m.k])).join('')}<p class="tiny-hint" style="text-align:center"><span id="mealStatus" class="save-status">Wird automatisch gespeichert</span></p></div>
+    ${recent.length ? `<div class="section"><div class="section-head"><h2 class="h-display h-md">Letzte Tage</h2></div>
+      <div class="stack">${recent.map(x => { const n = normDay(diary[x]); const comp = MEALS.reduce((a, m) => a + n.meals[m.k].tags.length, 0);
+        return `<button class="card meal-day-row" data-mday="${x}"><div class="row between"><b class="small">${dayLabel(x)}</b>${comp ? `<span class="small" style="color:var(--hot)">${comp} ${comp === 1 ? 'Beschwerde' : 'Beschwerden'}</span>` : ''}</div>
+          ${MEALS.map(m => n.meals[m.k].text ? `<div class="small muted ellipsis"><span class="meal-lbl">${m.label}</span> ${esc(n.meals[m.k].text)}${n.meals[m.k].tags.length ? ` <span style="color:var(--hot)">» ${esc(n.meals[m.k].tags.join(', '))}</span>` : ''}</div>` : '').join('')}</button>`; }).join('')}</div></div>` : ''}`;
+}
+function diaryCycleView(diary, info) {
+  if (!calMonth) { calMonth = new Date(); calMonth.setDate(1); }
+  const y = calMonth.getFullYear(), m = calMonth.getMonth();
+  const first = new Date(y, m, 1), lead = (first.getDay() + 6) % 7, daysIn = new Date(y, m + 1, 0).getDate();
+  const today = todayKey();
+  const cells = [];
+  for (let i = 0; i < lead; i++) cells.push('<span></span>');
+  for (let d = 1; d <= daysIn; d++) {
+    const k = keyOf(new Date(y, m, d)); const st = dayStatus(info, diary, k); const e = diary[k] || {};
+    const has = hasEntry(e);
+    const cls = [st.flow ? `flow ${st.flow}` : '', st.predictedPeriod ? 'pred' : '', st.fertile && !st.flow ? 'fertile' : '', st.ovulation && !st.flow ? 'ovu' : '', k === today ? 'today' : '', diffDays(today, k) > 0 ? 'future' : ''].join(' ');
+    cells.push(`<button class="cal-day ${cls}" data-day="${k}" aria-label="${fmtKey(k)}${st.flow ? ', Periode' : ''}"><span>${d}</span>${has ? '<i></i>' : ''}</button>`);
+  }
+  return `<div class="card">${cycleSummaryHtml(info)}</div>
+    <button class="btn btn-lime btn-block section" data-day="${today}" style="margin-top:12px">${ICON.edit} Heute eintragen</button>
+    <div class="card section">
+      <div class="row between" style="margin-bottom:10px"><button class="icon-btn" id="calPrev" aria-label="Vorheriger Monat">${ICON.back}</button><b class="h-display h-md">${MONTHS[m]} ${y}</b><button class="icon-btn" id="calNext" aria-label="Nächster Monat" style="transform:scaleX(-1)">${ICON.back}</button></div>
+      <div class="cal-grid cal-head">${['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'].map(d => `<span>${d}</span>`).join('')}</div>
+      <div class="cal-grid">${cells.join('')}</div>
+      <div class="cal-legend"><span><i class="lg flow mittel"></i>Periode</span><span><i class="lg pred"></i>erwartet</span><span><i class="lg fertile"></i>fruchtbar</span><span><i class="lg ovu"></i>Eisprung</span><span><i class="lg dot"></i>Eintrag</span></div>
+    </div>
+    <p class="tiny-hint">Tag antippen zum Eintragen. Fruchtbare Tage und Eisprung sind Schätzungen aus deinem bisherigen Zyklus (Eisprung ca. 14 Tage vor der nächsten Periode). Sie sind <b>keine Verhütungsmethode</b>.</p>`;
+}
+
+function cycleAnalysisView(diary, info) {
+  const a = analyze(diary, info);
+  if (!info.hasData && !Object.keys(a.cycleCount).length) return `<div class="hero hero-rest"><span class="tag">Auswertung</span><h2 class="h-display h-xl" style="margin:14px 0 8px">Erst sammeln,<br>dann sehen.</h2><p class="muted" style="margin:0">Sobald ein paar Perioden eingetragen sind, siehst du hier Zykluslängen und welche Beschwerden in welcher Phase auftreten.</p></div>`;
+  const phaseShort = { 'Menstruation': 'Periode', 'Follikelphase': 'Follikel', 'Fruchtbare Tage': 'Fruchtbar', 'Lutealphase': 'Luteal' };
+  const tags = Object.entries(a.tagDays).sort((x, y) => y[1] - x[1]);
+  return `
+    <div class="card"><p class="eyebrow">Zyklus</p>
+      <div class="kv" style="margin-top:4px"><div><b>${info.avgLen}</b><span>Ø Tage</span></div><div><b>${info.avgPeriod}</b><span>Ø Periode</span></div><div><b>${info.used}</b><span>Zyklen</span></div></div>
+      ${info.cycles.length ? `<div class="section" style="margin-top:14px">${info.cycles.slice(-6).reverse().map(c => `<div class="pr-row" style="grid-template-columns:1fr auto auto;gap:14px"><span class="small">ab ${fmtKey(c.start)}</span><span class="small muted">${c.periodLen} Tage Periode</span><b class="small">${c.length} Tage</b></div>`).join('')}</div>` : ''}
+    </div>
+    ${Object.keys(a.cycleCount).length ? `<div class="card section"><p class="eyebrow">Zyklus-Beschwerden</p>${hbars(a.cycleCount)}</div>` : ''}
+    ${tags.length ? `<div class="card section"><p class="eyebrow">Beschwerden nach Zyklusphase</p>
+      <div class="phase-table"><span></span>${PHASES.map(p => `<span class="ph">${phaseShort[p]}</span>`).join('')}
+      ${tags.map(([t, n]) => `<span class="pt">${esc(t)}</span>${PHASES.map(p => { const v = a.byPhase[t][p]; return `<span class="pc" style="background:rgba(210,122,98,${(v / n * 0.7).toFixed(2)})">${v || ''}</span>`; }).join('')}`).join('')}</div>
+      <p class="tiny-hint">Zahl = Tage mit dieser Beschwerde in der Phase, inklusive Beschwerden nach dem Essen. Je dunkler, desto häufiger.</p></div>` : ''}`;
+}
+
+function hbars(obj) {
+  const e = Object.entries(obj).sort((x, y) => y[1] - x[1]); const max = Math.max(1, ...e.map(t => t[1]));
+  return e.map(([t, n]) => `<div class="hbar"><span>${esc(t)}</span><i style="width:${n / max * 100}%"></i><b>${n}</b></div>`).join('');
+}
+
+function mealAnalysisView(diary, info) {
+  const a = analyze(diary, info);
+  if (!a.mealsTotal) return `<div class="hero hero-rest"><span class="tag">Auswertung</span><h2 class="h-display h-xl" style="margin:14px 0 8px">Erst sammeln,<br>dann sehen.</h2><p class="muted" style="margin:0">Trag ein paar Tage lang ein, was du isst und welche Beschwerden danach auftreten. Dann zeigt die App, nach welchen Lebensmitteln es dir auffällig oft schlechter geht.</p></div>`;
+  const mealTagList = Object.keys(a.mealCount).sort((x, y) => a.mealCount[y] - a.mealCount[x]);
+  return `
+    <div class="card"><p class="eyebrow">Lebensmittel & Beschwerden</p>
+      ${a.foods.length ? a.foods.map(f => `<div class="food-hit"><b>${esc(f.complaint)}</b> <span class="muted small">nach ${f.meals} Mahlzeiten · sonst ${Math.round(f.base * 100)} %</span>
+          ${f.hits.map(h => `<div class="food-row"><span>${esc(h.w)}</span><i><u style="width:${Math.round(h.rate * 100)}%"></u></i><b>${h.c} von ${h.n}</b></div>`).join('')}</div>`).join('')
+        : `<p class="small muted" style="margin:0">${a.mealsTotal < 7 ? `Ab etwa 7 eingetragenen Mahlzeiten sucht die App nach Lebensmitteln, nach denen eine Beschwerde auffällig oft auftritt (bisher ${a.mealsTotal}).` : 'Bisher keine auffälligen Lebensmittel. Trage Beschwerden direkt bei der Mahlzeit ein, nach der sie auftreten.'}</p>`}
+      <p class="tiny-hint">„3 von 4“ heißt: Von 4 Mahlzeiten mit diesem Lebensmittel folgte 3-mal diese Beschwerde. Ein Muster ist ein Hinweis, kein Beweis – bei anhaltenden Beschwerden ärztlich abklären lassen.</p>
+    </div>
+    ${mealTagList.length ? `<div class="card section"><p class="eyebrow">Häufigste Beschwerden nach dem Essen</p>${hbars(a.mealCount)}</div>
+    <div class="card section"><p class="eyebrow">Beschwerden nach Mahlzeit</p>
+      <div class="phase-table meal-table"><span></span>${MEALS.map(m => `<span class="ph">${m.label}</span>`).join('')}
+      ${mealTagList.map(t => `<span class="pt">${esc(t)}</span>${MEALS.map(m => { const v = a.perMeal[m.k][t] || 0; return `<span class="pc" style="background:rgba(210,122,98,${(v / a.mealCount[t] * 0.7).toFixed(2)})">${v || ''}</span>`; }).join('')}`).join('')}</div></div>` : ''}
+    <p class="tiny-hint">${a.mealsTotal} Mahlzeiten ausgewertet.</p>`;
+}
+function diaryExportView(diary) {
+  const n = Object.keys(diary).length;
+  return `<div class="card"><p class="eyebrow">Zeitraum</p>
+      <div class="seg" style="margin:6px 0 4px">${[[1, '1 Monat'], [3, '3 Monate'], [0, 'Alles']].map(([v, l]) => `<button class="${exportMonths === v ? 'on' : ''}" data-range="${v}">${l}</button>`).join('')}</div>
+      <p class="small muted" style="margin:8px 0 0">${n} ${n === 1 ? 'Tag' : 'Tage'} mit Einträgen insgesamt</p></div>
+    <div class="stack section">
+      <button class="btn btn-lime btn-block" id="xlsx" ${n ? '' : 'disabled'}>${ICON.list} Als Excel exportieren</button>
+      <button class="btn btn-ghost btn-block" id="pdf" ${n ? '' : 'disabled'}>${ICON.list} Als PDF exportieren</button>
+    </div>
+    <div class="card section small">
+      <p style="margin:0 0 6px"><b>Excel</b> – vier Blätter: <i>Tagebuch</i> (ein Tag pro Zeile), <i>Mahlzeiten</i> (jede Mahlzeit mit ihren Beschwerden in einer Zeile – ideal zum Filtern nach Lebensmitteln), <i>Zyklen</i> und <i>Auswertung</i>. Ideal zum eigenen Filtern und Sortieren.</p>
+      <p style="margin:0"><b>PDF</b> – übersichtlicher Bericht zum Ansehen, Ausdrucken oder für die Frauenärztin: Zusammenfassung, Tabelle aller Einträge und Auswertung.</p>
+    </div>
+    <p class="tiny-hint">Die Datei wird auf deinem Gerät erstellt. Auf dem iPhone öffnet sich danach das Teilen-Menü (z. B. „In Dateien sichern“).</p>`;
+}
+
+async function runExport(btn, kind) {
+  const diary = db.diary(); const info = cycleInfo(diary);
+  const { from, to } = rangeOf(diary, exportMonths);
+  const label = btn.innerHTML; btn.disabled = true; btn.textContent = 'Wird erstellt …';
+  try {
+    const args = { diary, info, from, to, name: db.activeProfile().name };
+    const blob = kind === 'xlsx' ? await buildXlsx(args) : await buildPdf(args);
+    await saveBlob(blob, `Tagebuch_${from}_bis_${to}.${kind}`);
+  } catch (e) {
+    console.error(e); toast('Export fehlgeschlagen – bitte mit Internet erneut versuchen');
+  } finally { btn.disabled = false; btn.innerHTML = label; }
+}
+
+async function saveBlob(blob, filename) {
+  const file = new File([blob], filename, { type: blob.type });
+  if (navigator.canShare?.({ files: [file] }) && /iPhone|iPad|Android/i.test(navigator.userAgent)) {
+    try { await navigator.share({ files: [file], title: filename }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  toast('Datei gespeichert');
+}
+
+function diaryDaySheet(k) {
+  const d = normDay(db.diaryDay(k));
+  const info = cycleInfo(db.diary());
+  const st = dayStatus(info, db.diary(), k);
+  let flow = d.period || '';
+  const cycleTags = new Set(d.cycleTags);
+  const atEnd = diffDays(todayKey(), k) >= 0;
+  openSheet(`<div class="sheet-grip"></div>
+    <div class="row between">
+      <button class="icon-btn" id="dprev" aria-label="Vortag">${ICON.back}</button>
+      <div style="text-align:center"><p class="eyebrow" style="margin:0">${st.cycleDay ? `Zyklustag ${st.cycleDay}${st.phase ? ` · ${st.phase}` : ''}` : 'Zyklus'}</p><div class="h-display h-md">${fmtDateLong(parseKey(k))}</div></div>
+      <button class="icon-btn" id="dnext" aria-label="Nächster Tag" style="transform:scaleX(-1)" ${atEnd ? 'disabled' : ''}>${ICON.back}</button>
+    </div>
+    <div class="section"><p class="eyebrow">Periode</p>
+      <div class="seg flow-seg" id="flow">${[['', 'Keine'], ...Object.entries(FLOW)].map(([v, l]) => `<button class="${flow === v ? 'on' : ''}" data-v="${v}">${l}</button>`).join('')}</div></div>
+    <div class="section"><p class="eyebrow">Beschwerden</p>
+      <div class="tag-pick">${CYCLE_COMPLAINTS.map(t => `<button class="mus-chip ${cycleTags.has(t) ? 'on' : ''}" data-t="${esc(t)}">${esc(t)}</button>`).join('')}</div>
+      <input id="c_note" class="input" style="margin-top:10px" placeholder="Weitere Beschwerden oder Notizen" value="${esc(d.cycleNote)}"></div>
+    <button class="btn btn-lime btn-block section" id="dsave">Speichern</button>`, body => {
+    // Nur Zyklus-Felder ändern – Mahlzeiten des Tages bleiben erhalten
+    const persist = () => db.setDiaryDay(k, { ...db.diaryDay(k), tags: undefined, complaints: undefined, period: flow || undefined, cycleTags: [...cycleTags], cycleNote: $('#c_note', body).value });
+    $$('#flow button', body).forEach(b => b.onclick = () => { flow = b.dataset.v; $$('#flow button', body).forEach(x => x.classList.toggle('on', x === b)); });
+    $$('[data-t]', body).forEach(b => b.onclick = () => { const t = b.dataset.t; cycleTags.has(t) ? cycleTags.delete(t) : cycleTags.add(t); b.classList.toggle('on', cycleTags.has(t)); });
+    $('#dsave', body).onclick = () => { persist(); closeSheet(); toast('Gespeichert'); if (route.last === 'tagebuch') renderTagebuch(); else route(); };
+    $('#dprev', body).onclick = () => { persist(); diaryDaySheet(addDays(k, -1)); };
+    $('#dnext', body).onclick = () => { if (!atEnd) { persist(); diaryDaySheet(addDays(k, 1)); } };
+  });
+}
+// ---------- Körperdaten ----------
+const BODY_FIELDS = [
+  { k: 'weight', l: 'Körpergewicht', u: 'kg', step: 0.1 },
+  { k: 'fat', l: 'Körperfett', u: '%', step: 0.1 },
+  { k: 'waist', l: 'Bauchumfang', u: 'cm', step: 0.5 },
+  { k: 'chest', l: 'Brustumfang', u: 'cm', step: 0.5 },
+  { k: 'arm', l: 'Oberarm', u: 'cm', step: 0.5 },
+  { k: 'hip', l: 'Hüfte', u: 'cm', step: 0.5 },
+];
+const fmtNum = v => Number(v).toLocaleString('de-DE', { maximumFractionDigits: 1 });
+let bodyMetric = 'weight';
+function renderBody(seg) {
+  const log = db.bodyLog();
+  const goal = db.plan()?.goal;
+  const lead = goal === 'muskelaufbau' || goal === 'kraft'
+    ? 'Beim Muskelaufbau sind 0,25–0,5 % Körpergewicht Zunahme pro Woche ein guter Richtwert.'
+    : goal === 'fettabbau' || goal === 'definition'
+      ? 'Beim Fettabbau sind 0,5–1 % Körpergewicht pro Woche nachhaltig. Der Bauchumfang zeigt oft mehr als die Waage.'
+      : 'Miss am besten einmal pro Woche, morgens nüchtern und unter gleichen Bedingungen.';
+  const withVal = k => log.filter(x => x[k] !== undefined && x[k] !== '');
+  const latest = k => withVal(k).slice(-1)[0];
+  const first = k => withVal(k)[0];
+  const used = BODY_FIELDS.filter(f => withVal(f.k).length);
+  if (used.length && !used.some(f => f.k === bodyMetric)) bodyMetric = used[0].k;
+  const m = BODY_FIELDS.find(f => f.k === bodyMetric);
+  const pts = withVal(bodyMetric).map(x => ({ x: x.date, y: Number(x[bodyMetric]) }));
+  const d = pts.length > 1 ? pts[pts.length - 1].y - pts[0].y : 0;
+
+  view.innerHTML = `
+    ${topBar('Fortschritt', 'Körperdaten')}
+    ${seg}
+    ${log.length ? `
+    <div class="card">
+      <div class="row between"><div><p class="eyebrow">${m.l}</p><div class="num" style="font-size:44px;line-height:1">${fmtNum(pts[pts.length - 1].y)}<span class="muted" style="font-size:20px"> ${m.u}</span></div></div>
+      ${pts.length > 1 ? `<span class="tag ${d ? '' : 'tag-dark'}">${d > 0 ? '+' : d < 0 ? '−' : '±'}${fmtNum(Math.abs(d))} ${m.u} seit ${fmtDate(pts[0].x)}</span>` : ''}</div>
+      ${pts.length > 1 ? lineChart(pts) : '<p class="small muted">Ab der zweiten Messung erscheint hier die Kurve.</p>'}
+    </div>
+    <div class="body-grid section">${used.map(f => {
+      const l = latest(f.k), fi = first(f.k); const dd = Number(l[f.k]) - Number(fi[f.k]);
+      return `<button class="stat body-stat ${f.k === bodyMetric ? 'on' : ''}" data-m="${f.k}"><div class="v">${fmtNum(l[f.k])}<span class="muted" style="font-size:14px"> ${f.u}</span></div><div class="l">${f.l}${dd ? ` · ${dd > 0 ? '+' : '−'}${fmtNum(Math.abs(dd))}` : ''}</div></button>`;
+    }).join('')}</div>` : `
+    <div class="hero hero-rest"><span class="tag">Körperdaten</span><h2 class="h-display h-xl" style="margin:14px 0 8px">Mehr als<br>die Waage.</h2><p class="muted" style="margin:0">Trag Gewicht und Umfänge ein und sieh, wie sich dein Körper verändert.</p></div>`}
+    <p class="small muted section" style="margin-bottom:10px">${lead}</p>
+    <button class="btn btn-lime btn-block" id="addbody">${ICON.plus} Messung eintragen</button>
+    ${log.length ? `<div class="section"><p class="eyebrow">Alle Messungen</p><div class="card">${log.slice().reverse().map(x => `<div class="pr-row" style="grid-template-columns:70px 1fr auto"><span class="muted small">${fmtDate(x.date)}</span><span class="small">${BODY_FIELDS.filter(f => x[f.k] !== undefined && x[f.k] !== '').map(f => `${fmtNum(x[f.k])} ${f.u}`).join(' · ')}</span><button class="icon-btn" data-del="${x.id}" aria-label="Messung löschen" style="width:32px;height:32px;background:transparent">${ICON.trash}</button></div>`).join('')}</div></div>` : ''}`;
+  bindTop();
+  $$('[data-m]').forEach(b => b.onclick = () => { bodyMetric = b.dataset.m; renderFortschritt(); });
+  $$('[data-del]').forEach(b => b.onclick = () => { if (confirm('Diese Messung löschen?')) { db.deleteBody(b.dataset.del); renderFortschritt(); } });
+  $('#addbody').onclick = bodySheet;
+}
+function bodySheet() {
+  const last = db.bodyLog().slice(-1)[0] || {};
+  const today = new Date().toISOString().slice(0, 10);
+  openSheet(`<div class="sheet-grip"></div>
+    <div class="row between" style="margin-bottom:12px"><h2 class="h-display h-lg">Messung</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    <div class="field"><label for="bdate">Datum</label><input id="bdate" class="input" type="date" value="${today}" max="${today}"></div>
+    <div class="body-form">${BODY_FIELDS.map(f => `<div class="field"><label for="b_${f.k}">${f.l} (${f.u})</label><input id="b_${f.k}" class="input" inputmode="decimal" placeholder="${last[f.k] !== undefined && last[f.k] !== '' ? fmtNum(last[f.k]) : '–'}" autocomplete="off"></div>`).join('')}</div>
+    <p class="tiny-hint">Alle Felder sind freiwillig. Grau steht dein letzter Wert.</p>
+    <div class="err" id="berr"></div>
+    <button class="btn btn-lime btn-block" id="bsave">Speichern</button>`, body => {
+    $('#bsave', body).onclick = () => {
+      const entry = { date: new Date(($('#bdate', body).value || today) + 'T08:00:00').toISOString() };
+      let any = false, bad = false;
+      BODY_FIELDS.forEach(f => {
+        const raw = $(`#b_${f.k}`, body).value.trim().replace(',', '.');
+        if (!raw) return;
+        const v = Number(raw);
+        if (!isFinite(v) || v <= 0) { bad = true; return; }
+        entry[f.k] = Math.round(v * 10) / 10; any = true;
+      });
+      if (bad) { $('#berr', body).textContent = 'Bitte nur Zahlen eintragen, z. B. 82,5.'; return; }
+      if (!any) { $('#berr', body).textContent = 'Trag mindestens einen Wert ein.'; return; }
+      db.addBody(entry); closeSheet(); toast('Messung gespeichert'); renderFortschritt();
     };
   });
 }
@@ -960,6 +1493,6 @@ if (location.hash !== '#/home') history.replaceState(null, '', '#/home');
 view.innerHTML = '<div class="empty muted">Lädt …</div>';
 const boot = await db.init();
 needsLogin = boot.needsLogin;
-db.onChange(() => { if ($('#sheet').hidden && route.last !== 'training') route(); });
+db.onChange(() => { if ($('#sheet').hidden && route.last !== 'training' && !document.activeElement?.matches('textarea, input')) route(); });
 db.onSync(updateSyncDot);
 route();
