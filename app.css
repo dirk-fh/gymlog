@@ -485,3 +485,10 @@ textarea { font: inherit; color: inherit; }
 .dev i.neg { right: 50%; background: var(--hot); }
 .form-table { grid-template-columns: 1.2fr repeat(3, 1fr); }
 .form-table .pc { padding: 6px 0; }
+
+/* Leiste anordnen */
+.order-row { display: grid; grid-template-columns: 36px 1fr 40px 40px; gap: 8px; align-items: center; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 8px 10px; }
+.order-row.off { opacity: .55; }
+.order-ic svg { width: 22px; height: 22px; fill: none; stroke: var(--text-2); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.order-row .icon-btn { font-size: 17px; }
+.order-row .icon-btn:disabled { opacity: .25; }

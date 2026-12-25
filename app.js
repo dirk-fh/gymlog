@@ -92,6 +92,7 @@ function route() {
   $('#tabbar a[data-tab="essen"]').hidden = !mealsOn;
   const fn = routes[name] || renderHome;
   $('#tabbar').hidden = name === 'training';
+  applyTabOrder();
   $$('#tabbar a').forEach(a => a.classList.toggle('on', a.dataset.tab === name));
   if (name !== 'training') stopRest();
   if (name !== route.last) window.scrollTo(0, 0);
@@ -191,7 +192,8 @@ function profileSheet() {
     <div class="section"><p class="eyebrow">Zusatzfunktionen</p>
       <div class="stack"><button class="toggle-row" id="tdiary" aria-pressed="${!!db.setting('diary')}"><span><b>Zyklus</b><span class="small muted" style="display:block">Periode, fruchtbare Tage und Zyklus-Beschwerden</span></span><span class="switch ${db.setting('diary') ? 'on' : ''}"></span></button>
       <button class="toggle-row" id="tmeals" aria-pressed="${mealsEnabled()}"><span><b>Essen</b><span class="small muted" style="display:block">Mahlzeiten und Beschwerden nach dem Essen</span></span><span class="switch ${mealsEnabled() ? 'on' : ''}"></span></button>
-      <button class="toggle-row" id="tcheck" aria-pressed="${checkEnabled()}"><span><b>Tagesform</b><span class="small muted" style="display:block">Schlaf, Energie und Stimmung – kurzer Check auf Home</span></span><span class="switch ${checkEnabled() ? 'on' : ''}"></span></button></div>
+      <button class="toggle-row" id="tcheck" aria-pressed="${checkEnabled()}"><span><b>Tagesform</b><span class="small muted" style="display:block">Schlaf, Energie und Stimmung – kurzer Check auf Home</span></span><span class="switch ${checkEnabled() ? 'on' : ''}"></span></button>
+      <button class="toggle-row" id="tabOrderBtn"><span><b>Leiste unten anordnen</b><span class="small muted" style="display:block">Reihenfolge der Reiter selbst festlegen</span></span><span class="muted">›</span></button></div>
     </div>
     <div class="section"><p class="eyebrow">Daten</p>
       <div class="row"><button class="btn btn-sm btn-ghost" id="exp">Sicherung herunterladen</button><label class="btn btn-sm btn-ghost">Sicherung laden<input type="file" id="imp" accept="application/json" hidden></label></div>
@@ -203,7 +205,8 @@ function profileSheet() {
       catch (e) { $('#lerr', body).textContent = e.message; }
     });
     $('#tdiary', body).onclick = () => { const meals = mealsEnabled(); const on = !db.setting('diary'); db.setSetting('diary', on); db.setSetting('meals', meals); closeSheet(); toast(on ? 'Zyklus aktiviert – neuer Reiter unten' : 'Zyklus ausgeblendet (Daten bleiben erhalten)'); route(); };
-    $('#tcheck', body).onclick = () => { const on = !checkEnabled(); db.setSetting('check', on); closeSheet(); toast(on ? 'Tagesform aktiviert' : 'Tagesform ausgeblendet'); route(); };
+    $('#tabOrderBtn', body).onclick = tabOrderSheet;
+    $('#tcheck', body).onclick =() => { const on = !checkEnabled(); db.setSetting('check', on); closeSheet(); toast(on ? 'Tagesform aktiviert' : 'Tagesform ausgeblendet'); route(); };
     $('#tmeals', body).onclick = () => { const on = !mealsEnabled(); db.setSetting('meals', on); closeSheet(); toast(on ? 'Essen aktiviert – neuer Reiter unten' : 'Essen ausgeblendet (Daten bleiben erhalten)'); route(); };
     if (cloud) bindData(body); else bindProfiles(body);
   });
@@ -1422,6 +1425,47 @@ function diaryDaySheet(k) {
     $('#dnext', body).onclick = () => { if (!atEnd) { persist(); diaryDaySheet(addDays(k, 1)); } };
   });
 }
+// ---------- Reihenfolge der Leiste unten (pro Profil, wird mit dem Konto abgeglichen) ----------
+const DEFAULT_TABS = ['home', 'uebungen', 'plan', 'fortschritt', 'tagebuch', 'essen'];
+function tabOrder() {
+  const saved = (db.setting('tabOrder') || []).filter(t => DEFAULT_TABS.includes(t));
+  return [...saved, ...DEFAULT_TABS.filter(t => !saved.includes(t))];
+}
+function applyTabOrder() {
+  const bar = $('#tabbar');
+  tabOrder().forEach(t => { const a = $(`a[data-tab="${t}"]`, bar); if (a) bar.appendChild(a); });
+}
+
+function tabOrderSheet() {
+  const draw = () => {
+    const order = tabOrder();
+    const row = (t, i) => {
+      const a = $(`#tabbar a[data-tab="${t}"]`);
+      const off = a.hidden;
+      return `<div class="order-row ${off ? 'off' : ''}">
+        <span class="order-ic">${$('svg', a).outerHTML}</span>
+        <span><b>${esc($('span', a).textContent)}</b>${off ? '<span class="small muted" style="display:block">ausgeblendet</span>' : ''}</span>
+        <button class="icon-btn" data-mv="-1" data-i="${i}" aria-label="${esc($('span', a).textContent)} nach links" ${i === 0 ? 'disabled' : ''}>↑</button>
+        <button class="icon-btn" data-mv="1" data-i="${i}" aria-label="${esc($('span', a).textContent)} nach rechts" ${i === order.length - 1 ? 'disabled' : ''}>↓</button>
+      </div>`;
+    };
+    openSheet(`<div class="sheet-grip"></div>
+      <h2 class="h-display h-lg" style="margin-bottom:6px">Leiste anordnen</h2>
+      <p class="small muted" style="margin:0 0 14px">Oben = ganz links in der Leiste. Änderungen gelten sofort.</p>
+      <div class="stack">${order.map(row).join('')}</div>
+      <div class="row section" style="gap:10px"><button class="btn btn-ghost" id="toReset" style="flex:1">Standard</button><button class="btn btn-lime" data-close style="flex:1">Fertig</button></div>`, body => {
+      $$('[data-mv]', body).forEach(b => b.onclick = () => {
+        const o = tabOrder(); const i = Number(b.dataset.i); const j = i + Number(b.dataset.mv);
+        if (j < 0 || j >= o.length) return;
+        [o[i], o[j]] = [o[j], o[i]];
+        db.setSetting('tabOrder', o); applyTabOrder(); draw();
+      });
+      $('#toReset', body).onclick = () => { db.setSetting('tabOrder', null); applyTabOrder(); draw(); };
+    });
+  };
+  draw();
+}
+
 // ---------- Tagesform ----------
 function checkEnabled() { return db.setting('check') !== false; }
 const fmt1 = v => v == null ? '–' : Number(v).toLocaleString('de-DE', { maximumFractionDigits: 1 });

@@ -1,5 +1,5 @@
 // Service Worker: macht die App offline-fähig und installierbar.
-const VERSION = 'gymlog-v11';
+const VERSION = 'gymlog-v12';
 const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'coach.js', 'store.js', 'exercises.js', 'pictograms.js', 'diary.js', 'config.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png'];
 
 self.addEventListener('install', e => {
