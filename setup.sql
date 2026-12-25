@@ -13,6 +13,12 @@ create table if not exists public.gymlog_data (
 
 alter table public.gymlog_data enable row level security;
 
+-- Angemeldete Nutzer dürfen die Tabelle grundsätzlich verwenden;
+-- welche Zeilen, regeln die Policies unten (nur die eigene).
+-- Nicht angemeldete Besucher (anon) bekommen bewusst keinen Zugriff.
+grant select, insert, update, delete on public.gymlog_data to authenticated;
+revoke all on public.gymlog_data from anon;
+
 drop policy if exists "Eigene Daten lesen"   on public.gymlog_data;
 drop policy if exists "Eigene Daten anlegen" on public.gymlog_data;
 drop policy if exists "Eigene Daten ändern"  on public.gymlog_data;
