@@ -492,3 +492,20 @@ textarea { font: inherit; color: inherit; }
 .order-ic svg { width: 22px; height: 22px; fill: none; stroke: var(--text-2); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .order-row .icon-btn { font-size: 17px; }
 .order-row .icon-btn:disabled { opacity: .25; }
+
+/* Übungs-Menü, Aufwärmen */
+.ex-block { position: relative; }
+.ex-more { position: absolute; top: 8px; right: 8px; width: 36px; height: 36px; border-radius: 50%; font-size: 20px; line-height: 1; color: var(--text-2); background: var(--card-2); z-index: 1; }
+.ex-top > div { padding-right: 34px; }
+.menu-thumb { width: 52px; height: 52px; flex: 0 0 52px; border-radius: 12px; overflow: hidden; display: block; }
+.menu-thumb > *, .menu-thumb svg, .menu-thumb img { width: 100% !important; height: 100% !important; aspect-ratio: auto !important; }
+.set-actions { flex-wrap: wrap; }
+
+/* Home: Periode mit einem Tipp, Essen direkt öffnen */
+.plain-btn { display: block; width: 100%; text-align: left; padding: 0; }
+.flow-quick { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+button.meal-home-row { width: 100%; text-align: left; border-radius: 10px; padding: 6px 8px; margin: 0 -8px; width: calc(100% + 16px); }
+button.meal-home-row.now { background: rgba(201,174,134,.10); }
+button.meal-home-row.now .meal-lbl { color: var(--lime); }
+.diary-card.flash { animation: flash 1.2s ease-out; }
+@keyframes flash { 0% { box-shadow: 0 0 0 2px var(--lime); } 100% { box-shadow: 0 0 0 2px transparent; } }

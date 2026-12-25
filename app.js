@@ -288,7 +288,7 @@ function renderHome() {
     ${hero}
     ${quick}
     ${checkEnabled() ? checkHomeCard() : ''}
-    ${db.setting('diary') ? `<div class="section"><div class="section-head"><h2 class="h-display h-md">Zyklus</h2><a class="small muted" href="#/tagebuch">Kalender ›</a></div><button class="card" data-day="${todayKey()}" style="width:100%;text-align:left">${cycleSummaryHtml(cycleInfo(db.diary()), true)}<div class="small lime" style="margin-top:10px">${ICON.edit} Heute eintragen</div></button></div>` : ''}
+    ${db.setting('diary') ? cycleHomeCard() : ''}
     ${mealsEnabled() ? mealHomeCard() : ''}
     ${sessions.length ? `<div class="section"><div class="section-head"><h2 class="h-display h-md">Erholung</h2></div>${recoveryCard()}</div>` : ''}
     <div class="section">
@@ -309,7 +309,11 @@ function renderHome() {
     </div></div>` : ''}`;
   $$('[data-sid]').forEach(b => b.onclick = () => sessionSheet(b.dataset.sid));
   bindRecovery(view);
-  $('#mealHome')?.addEventListener('click', () => { mealDay = null; mealTab = 'tag'; });
+  $$('[data-meal-go]').forEach(b => b.onclick = ev => { ev.preventDefault(); mealDay = null; mealTab = 'tag'; mealFocus = b.dataset.mealGo || null; go('essen'); });
+  $$('[data-qf]').forEach(b => b.onclick = () => {
+    const k = todayKey(); db.setDiaryDay(k, { ...db.diaryDay(k), period: b.dataset.qf || undefined });
+    toast(b.dataset.qf ? `Periode heute: ${FLOW[b.dataset.qf]}` : 'Gespeichert'); renderHome();
+  });
   if ($('#homeCheck')) bindCheck($('#homeCheck'), todayKey(), () => { const h = $('#ckState'); if (h) h.textContent = '✓ eingetragen'; });
   $$('[data-day]').forEach(b => b.onclick = () => diaryDaySheet(b.dataset.day));
   $('#allTrainings')?.addEventListener('click', () => { progTab = 'trainings'; });
@@ -548,8 +552,21 @@ function renderTraining() {
   blocks.oninput = e => {
     const inp = e.target.closest('input[data-f]'); if (!inp) return;
     const { ei, si, f } = inp.dataset;
+    const old = s.entries[ei].sets[si][f];
     s.entries[ei].sets[si][f] = inp.value === '' ? '' : Number(inp.value.replace(',', '.'));
+    if (f === 'w') carryWeight(ei, si, old);
     db.saveSession(s);
+  };
+  // Gewicht gilt auch für die folgenden, noch offenen Arbeitssätze mit demselben bisherigen Gewicht
+  const carryWeight = (ei, si, old) => {
+    const sets = s.entries[ei].sets; const cur = sets[si];
+    if (cur.warm || cur.w === '' || cur.w == null) return;
+    for (let j = Number(si) + 1; j < sets.length; j++) {
+      const x = sets[j];
+      if (x.done || x.warm || String(x.w) !== String(old)) continue;
+      x.w = cur.w;
+      const el = $(`input[data-ei="${ei}"][data-si="${j}"][data-f="w"]`); if (el) el.value = x.w;
+    }
   };
   blocks.onclick = e => {
     const b = e.target.closest('button[data-a]'); if (!b) return;
@@ -558,9 +575,10 @@ function renderTraining() {
     if (a === 'inc' || a === 'dec') {
       const set = entry.sets[si];
       const step = f === 'w' ? (exObj.step || 2.5) : 1;
-      const cur = Number(set[f]) || 0;
+      const cur = Number(set[f]) || 0; const old = set[f];
       set[f] = Math.max(0, Math.round((cur + (a === 'inc' ? step : -step)) * 100) / 100);
       $(`input[data-ei="${ei}"][data-si="${si}"][data-f="${f}"]`).value = set[f];
+      if (f === 'w') carryWeight(ei, si, old);
       db.saveSession(s);
     } else if (a === 'done') {
       const set = entry.sets[si];
@@ -600,6 +618,16 @@ function renderTraining() {
       db.saveSession(s); renderTraining();
     } else if (a === 'note') {
       noteSheet(entry.exId, renderTraining);
+    } else if (a === 'addwarm') {
+      // Aufwärmsatz vorne einfügen (nach bereits vorhandenen Aufwärmsätzen) mit ca. 50 % Gewicht
+      const step = exObj.step || 2.5;
+      const ref = entry.sets.find(x => !x.warm && Number(x.w) > 0);
+      const pos = entry.sets.findIndex(x => !x.warm);
+      entry.sets.splice(pos < 0 ? entry.sets.length : pos, 0, { w: ref ? Math.max(0, Math.round(Number(ref.w) * 0.5 / step) * step) : '', r: 10, done: false, warm: true });
+      if (!prefs.warmHintSeen) { prefs.warmHintSeen = true; savePrefs(); }
+      db.saveSession(s); renderTraining();
+    } else if (a === 'more') {
+      exMenuSheet(s, Number(ei));
     } else if (a === 'plateau') {
       plateauSheet(s, Number(ei));
     } else if (a === 'info') {
@@ -625,6 +653,7 @@ function entryHtml(e, i, s, goal, level) {
   const showPl = pl && !['start', 'comeback', 'up'].includes(rec.kind) && !e.light && (prefs.plateauSeen || {})[e.exId] !== hist[0]?.date;
   let workNo = 0;
   return `<div class="ex-block ${e.sets.length && e.sets.every(x => x.done) ? 'complete' : ''}">
+    <button class="ex-more" data-a="more" data-ei="${i}" aria-label="Optionen für ${esc(exObj.name)}">⋯</button>
     <div class="ex-top">
       <button class="ex-thumb" data-a="info" data-ei="${i}" aria-label="Details zu ${esc(exObj.name)}">${img(exObj)}</button>
       <div><h3 class="ex-title">${esc(exObj.name)}</h3><div class="last-time">${lastTxt}</div>${targetTxt}<button class="note-line ${note ? 'has' : ''}" data-a="note" data-ei="${i}">${ICON.edit} ${note ? esc(note) : 'Notiz hinzufügen'}</button></div>
@@ -642,9 +671,10 @@ function entryHtml(e, i, s, goal, level) {
       </div>`).join('')}
       <div class="set-actions">
         <button class="btn btn-sm" data-a="addset" data-ei="${i}">${ICON.plus} Satz</button>
+        ${cardio ? '' : `<button class="btn btn-sm btn-ghost" data-a="addwarm" data-ei="${i}">${ICON.plus} Aufwärmen</button>`}
         <button class="btn btn-sm btn-ghost" data-a="delset" data-ei="${i}">− Satz</button>
       </div>
-      ${cardio || e.sets.some(x => x.warm) || prefs.warmHintSeen ? '' : '<p class="tiny-hint">Tipp: Satznummer antippen = Aufwärmsatz. Zählt nicht in Statistik und Steigerung.</p>'}
+      ${cardio || e.sets.some(x => x.warm) || prefs.warmHintSeen ? '' : '<p class="tiny-hint">Tipp: „+ Aufwärmen“ setzt einen leichten Satz an den Anfang. Aufwärmsätze zählen nicht in Statistik und Steigerung.</p>'}
     </div>
   </div>`;
 }
@@ -1153,6 +1183,22 @@ function cycleSummaryHtml(info, compact = false) {
     ${!compact && st.phase ? `<p class="small muted" style="margin:10px 0 0">${PHASE_HINT[st.phase]}</p>` : ''}`;
 }
 
+// Home-Karte: rund um die (erwartete) Periode lässt sie sich mit einem Tipp eintragen
+function cycleHomeCard() {
+  const diary = db.diary(); const info = cycleInfo(diary); const k = todayKey();
+  const flow = diary[k]?.period || '';
+  const yFlow = diary[addDays(k, -1)]?.period;
+  const st = info.hasData ? dayStatus(info, diary, k) : {};
+  const quick = !info.hasData || flow || yFlow || st.predictedPeriod || info.late || (info.daysUntil != null && info.daysUntil <= 3);
+  const opts = [['', flow || !yFlow ? 'Keine' : 'Vorbei'], ...Object.entries(FLOW)];
+  return `<div class="section"><div class="section-head"><h2 class="h-display h-md">Zyklus</h2><a class="small muted" href="#/tagebuch">Kalender ›</a></div>
+    <div class="card">
+      <button class="plain-btn" data-day="${k}">${cycleSummaryHtml(info, true)}</button>
+      ${quick ? `<div class="flow-quick"><p class="eyebrow" style="margin:0 0 6px">Periode heute</p><div class="seg flow-seg">${opts.map(([v, l]) => `<button class="${v && flow === v ? 'on' : ''}" data-qf="${v}">${l}</button>`).join('')}</div></div>` : ''}
+      <button class="small lime link-btn" style="margin-top:10px" data-day="${k}">${ICON.edit} ${quick ? 'Beschwerden & Details' : 'Heute eintragen'}</button>
+    </div></div>`;
+}
+
 function renderTagebuch() {
   const diary = db.diary();
   const info = cycleInfo(diary);
@@ -1182,14 +1228,19 @@ function mealsEnabled() { const v = db.setting('meals'); return v === undefined 
 
 function mealHomeCard() {
   const d = normDay(db.diaryDay(todayKey()));
+  const h = new Date().getHours();
+  const now = h < 11 ? 'breakfast' : h < 16 ? 'lunch' : 'dinner';
+  // Ziel für "Mahlzeit eintragen": die aktuelle bzw. nächste offene Mahlzeit
+  const order = MEALS.map(m => m.k); const from = order.indexOf(now);
+  const target = [...order.slice(from), ...order.slice(0, from)].find(k => !d.meals[k].text) || now;
   const done = MEALS.filter(m => d.meals[m.k].text).length;
-  return `<div class="section"><div class="section-head"><h2 class="h-display h-md">Essen</h2><a class="small muted" href="#/essen">Verlauf ›</a></div>
-    <a class="card meal-home" id="mealHome" href="#/essen">
-      ${MEALS.map(m => { const x = d.meals[m.k]; return `<div class="meal-home-row"><span class="meal-lbl">${m.label}</span><span class="ellipsis ${x.text ? '' : 'muted'}">${x.text ? esc(x.text) : 'noch offen'}</span>${x.tags.length ? `<b style="color:var(--hot)">${x.tags.length}</b>` : x.text ? '<b class="lime">✓</b>' : '<b></b>'}</div>`; }).join('')}
-      <div class="small lime" style="margin-top:10px">${ICON.edit} ${done === 3 ? 'Heute ansehen' : 'Mahlzeit eintragen'}</div>
-    </a></div>`;
+  return `<div class="section"><div class="section-head"><h2 class="h-display h-md">Essen</h2><a class="small muted" href="#/essen" data-meal-go="">Verlauf ›</a></div>
+    <div class="card meal-home">
+      ${MEALS.map(m => { const x = d.meals[m.k]; return `<button class="meal-home-row ${m.k === now ? 'now' : ''}" data-meal-go="${m.k}"><span class="meal-lbl">${m.label}</span><span class="ellipsis ${x.text ? '' : 'muted'}">${x.text ? esc(x.text) : 'noch offen'}</span>${x.tags.length ? `<b style="color:var(--hot)">${x.tags.length}</b>` : x.text ? '<b class="lime">✓</b>' : '<b></b>'}</button>`; }).join('')}
+      <button class="small lime link-btn" style="margin-top:10px" data-meal-go="${done === 3 ? '' : target}">${ICON.edit} ${done === 3 ? 'Heute ansehen' : `${MEALS.find(m => m.k === target).label} eintragen`}</button>
+    </div></div>`;
 }
-let mealTab = 'tag', mealDay = null, mealSaveTimer = null;
+let mealTab = 'tag', mealDay = null, mealSaveTimer = null, mealFocus = null;
 const dayLabel = k => { const t = todayKey(); return k === t ? 'Heute' : k === addDays(t, -1) ? 'Gestern' : fmtDateLong(parseKey(k)); };
 
 function mealCardHtml(m, x) {
@@ -1268,6 +1319,10 @@ function renderEssen() {
   if (mealTab === 'tag') {
     const k = mealDay || todayKey();
     flush = bindMealCards($('#mealCards'), k);
+    if (mealFocus) {
+      const ta = $(`#m_${mealFocus}`); mealFocus = null;
+      if (ta) requestAnimationFrame(() => { ta.closest('.diary-card').scrollIntoView({ block: 'center' }); ta.focus({ preventScroll: true }); ta.closest('.diary-card').classList.add('flash'); });
+    }
     $('#mPrev').onclick = () => { flush(); mealDay = addDays(k, -1); renderEssen(); };
     $('#mNext').onclick = () => { if (k < todayKey()) { flush(); mealDay = addDays(k, 1); renderEssen(); } };
     $$('[data-mday]').forEach(b => b.onclick = () => { flush(); mealDay = b.dataset.mday; renderEssen(); window.scrollTo(0, 0); });
@@ -1558,13 +1613,44 @@ function lightenEntry(entry) {
   entry.sets.forEach(x => { if (!x.done && !x.warm && Number(x.w) > 0) x.w = Math.max(0, Math.round(Number(x.w) * 0.9 / step) * step); });
 }
 
+// ---------- Übungs-Menü im Training ----------
+function exMenuSheet(s, ei) {
+  const entry = s.entries[ei]; const e = ex(entry.exId);
+  const alts = e.type === 'cardio' ? allExercises().filter(x => x.type === 'cardio' && x.id !== e.id && !s.entries.some(en => en.exId === x.id)).slice(0, 6) : altsFor(e, s, 6);
+  const hasDone = entry.sets.some(x => x.done);
+  openSheet(`<div class="sheet-grip"></div>
+    <div class="row" style="gap:12px;margin-bottom:14px"><span class="menu-thumb">${img(e)}</span><h2 class="h-display h-lg" style="margin:0">${esc(e.name)}</h2></div>
+    <p class="eyebrow">Gerät belegt? Tauschen gegen</p>
+    <div class="card" style="padding:4px 12px">${alts.length ? alts.map(a => { const l = db.historyFor(a.id)[0]; return `<button class="alt-row" data-alt="${a.id}">${img(a)}<span>${esc(a.name)}</span><span class="small muted">${l ? (a.type === 'cardio' ? fmtDate(l.date) : `${fmtKg(Math.max(...l.sets.map(x => x.w || 0)))} kg`) : 'neu'}</span></button>`; }).join('') : '<p class="small muted">Keine passende Alternative im Katalog.</p>'}</div>
+    ${hasDone ? '<p class="tiny-hint">Bereits erledigte Sätze bleiben gespeichert, die neue Übung kommt direkt dahinter.</p>' : ''}
+    <div class="row section" style="gap:10px">
+      <button class="btn btn-ghost" id="mvUp" style="flex:1" ${ei === 0 ? 'disabled' : ''}>↑ Nach oben</button>
+      <button class="btn btn-ghost" id="mvDown" style="flex:1" ${ei === s.entries.length - 1 ? 'disabled' : ''}>↓ Nach unten</button>
+    </div>
+    <button class="btn btn-block btn-danger section" id="exDel" style="background:transparent">Übung entfernen</button>`, body => {
+    const done = msg => { db.saveSession(s); closeSheet(); if (msg) toast(msg); renderTraining(); };
+    $$('[data-alt]', body).forEach(b => b.onclick = () => {
+      const en = newEntry(b.dataset.alt); if (s.lighter) lightenEntry(en);
+      if (hasDone) { entry.sets = entry.sets.filter(x => x.done); s.entries.splice(ei + 1, 0, en); }
+      else s.entries[ei] = en;
+      done(`Getauscht: ${ex(b.dataset.alt).name}`);
+    });
+    $('#mvUp', body).onclick = () => { if (ei > 0) { [s.entries[ei - 1], s.entries[ei]] = [s.entries[ei], s.entries[ei - 1]]; done(); } };
+    $('#mvDown', body).onclick = () => { if (ei < s.entries.length - 1) { [s.entries[ei + 1], s.entries[ei]] = [s.entries[ei], s.entries[ei + 1]]; done(); } };
+    $('#exDel', body).onclick = () => {
+      if (hasDone && !confirm(`${e.name} entfernen? Die bereits erledigten Sätze werden gelöscht.`)) return;
+      s.entries.splice(ei, 1); done(`${e.name} entfernt`);
+    };
+  });
+}
+
 // ---------- Stillstand ----------
-function altsFor(e, s) {
+function altsFor(e, s, n = 4) {
   const prim = Object.entries(musclesOf(e)).filter(([, w]) => w >= 1).map(([m]) => m);
   return allExercises()
     .filter(x => x.id !== e.id && x.type !== 'cardio' && !s.entries.some(en => en.exId === x.id))
     .map(x => { const ms = musclesOf(x); return { x, sc: prim.reduce((a, m) => a + (ms[m] || 0), 0) }; })
-    .filter(o => o.sc >= 1).sort((a, b) => b.sc - a.sc).slice(0, 4).map(o => o.x);
+    .filter(o => o.sc >= 1).sort((a, b) => b.sc - a.sc).slice(0, n).map(o => o.x);
 }
 
 function plateauSheet(s, ei) {
