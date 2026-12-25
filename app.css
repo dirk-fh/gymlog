@@ -509,3 +509,6 @@ button.meal-home-row.now { background: rgba(201,174,134,.10); }
 button.meal-home-row.now .meal-lbl { color: var(--lime); }
 .diary-card.flash { animation: flash 1.2s ease-out; }
 @keyframes flash { 0% { box-shadow: 0 0 0 2px var(--lime); } 100% { box-shadow: 0 0 0 2px transparent; } }
+
+/* Erinnerung Sicherung */
+.backup-card { background: var(--card); border: 1px solid rgba(201,174,134,.35); border-radius: 18px; padding: 14px; }

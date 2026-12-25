@@ -197,6 +197,8 @@ function profileSheet() {
     </div>
     <div class="section"><p class="eyebrow">Daten</p>
       <div class="row"><button class="btn btn-sm btn-ghost" id="exp">Sicherung herunterladen</button><label class="btn btn-sm btn-ghost">Sicherung laden<input type="file" id="imp" accept="application/json" hidden></label></div>
+      <p class="small muted" id="bkInfo" style="margin:10px 0 0">${(() => { const d = daysSince(db.setting('lastBackup')); return d === null ? 'Noch keine Sicherung erstellt' : `Letzte Sicherung: ${d === 0 ? 'heute' : d === 1 ? 'gestern' : `vor ${d} Tagen`}`; })()}</p>
+      <button class="toggle-row" id="bkRemind" style="margin-top:10px" aria-pressed="${db.setting('backupRemind') !== false}"><span><b>Monatlich erinnern</b><span class="small muted" style="display:block">Hinweis auf Home, wenn die letzte Sicherung über 30 Tage alt ist</span></span><span class="switch ${db.setting('backupRemind') !== false ? 'on' : ''}"></span></button>
       <p class="small muted" style="margin-top:10px">${cloud ? 'Deine Daten liegen geschützt in deinem Konto und sind auf allen Geräten gleich.' : 'Lokaler Modus: Die Daten liegen nur auf diesem Gerät.'}</p>
     </div>`, body => {
     $('#logout', body)?.addEventListener('click', async () => {
@@ -225,11 +227,11 @@ function bindProfiles(body) {
 }
 
 function bindData(body) {
-  $('#exp', body).onclick = () => {
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([db.exportJson()], { type: 'application/json' }));
-    a.download = `gymlog-${new Date().toISOString().slice(0, 10)}.json`; a.click();
-  };
+  $('#exp', body).onclick = async () => { if (await downloadBackup()) { const i = $('#bkInfo', body); if (i) i.textContent = 'Letzte Sicherung: heute'; } };
+  $('#bkRemind', body)?.addEventListener('click', e => {
+    const on = db.setting('backupRemind') === false; db.setSetting('backupRemind', on);
+    e.currentTarget.setAttribute('aria-pressed', on); $('.switch', e.currentTarget).classList.toggle('on', on);
+  });
   $('#imp', body).onchange = async e => {
     const f = e.target.files[0]; if (!f) return;
     if (!confirm('Die Sicherung ersetzt deine aktuellen Daten. Fortfahren?')) return;
@@ -287,10 +289,11 @@ function renderHome() {
     ${topBar(`${greet},<br><span class="lime">${esc(p.name)}</span>`, fmtDateLong(new Date()))}
     ${hero}
     ${quick}
+    ${backupCard()}
     ${checkEnabled() ? checkHomeCard() : ''}
     ${db.setting('diary') ? cycleHomeCard() : ''}
     ${mealsEnabled() ? mealHomeCard() : ''}
-    ${sessions.length ? `<div class="section"><div class="section-head"><h2 class="h-display h-md">Erholung</h2></div>${recoveryCard()}</div>` : ''}
+    <div class="section"><div class="section-head"><h2 class="h-display h-md">Erholung</h2></div>${recoveryCard(!sessions.length)}</div>
     <div class="section">
       <div class="section-head"><h2 class="h-display h-md">Diese Woche</h2><a class="small muted" href="#/plan">Plan ›</a></div>
       <div class="week">${WEEKDAYS.map((d, i) => {
@@ -309,6 +312,7 @@ function renderHome() {
     </div></div>` : ''}`;
   $$('[data-sid]').forEach(b => b.onclick = () => sessionSheet(b.dataset.sid));
   bindRecovery(view);
+  bindBackupCard();
   $$('[data-meal-go]').forEach(b => b.onclick = ev => { ev.preventDefault(); mealDay = null; mealTab = 'tag'; mealFocus = b.dataset.mealGo || null; go('essen'); });
   $$('[data-qf]').forEach(b => b.onclick = () => {
     const k = todayKey(); db.setDiaryDay(k, { ...db.diaryDay(k), period: b.dataset.qf || undefined });
@@ -437,7 +441,12 @@ function bodyFigure(rec) {
     <text x="60" y="155" text-anchor="middle">vorne</text><text x="180" y="155" text-anchor="middle">hinten</text></svg>`;
 }
 
-function recoveryCard() {
+function recoveryCard(empty = false) {
+  if (empty) return `<div class="card recovery">
+    ${bodyFigure(recoveryByMuscle())}
+    <p class="small muted" style="margin:0">Alle Muskeln sind frisch. Nach deinem ersten Training siehst du hier, welche Muskeln sich noch erholen.</p>
+    <p class="tiny-hint" style="margin:0">Muskel antippen für passende Übungen.</p>
+  </div>`;
   const rec = recoveryByMuscle();
   const trained = Object.keys(MUSCLES).filter(m => rec[m].since).sort((a, b) => rec[a].pct - rec[b].pct);
   const tired = trained.filter(m => rec[m].pct < 100);
@@ -1443,13 +1452,48 @@ async function runExport(btn, kind) {
 async function saveBlob(blob, filename) {
   const file = new File([blob], filename, { type: blob.type });
   if (navigator.canShare?.({ files: [file] }) && /iPhone|iPad|Android/i.test(navigator.userAgent)) {
-    try { await navigator.share({ files: [file], title: filename }); return; } catch (e) { if (e.name === 'AbortError') return; }
+    try { await navigator.share({ files: [file], title: filename }); return true; } catch (e) { if (e.name === 'AbortError') return false; }
   }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob); a.download = filename;
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
   toast('Datei gespeichert');
+  return true;
+}
+
+// ---------- Sicherung: Datei mit allen Daten + monatliche Erinnerung ----------
+const BACKUP_DAYS = 30;
+const daysSince = iso => iso ? Math.floor((Date.now() - new Date(iso).getTime()) / 86400000) : null;
+
+async function downloadBackup() {
+  const name = (db.activeProfile()?.name || 'profil').replace(/[^\wäöüÄÖÜß-]+/g, '_');
+  const ok = await saveBlob(new Blob([db.exportJson()], { type: 'application/json' }), `gymlog-${name}-${todayKey()}.json`);
+  if (ok) { db.setSetting('lastBackup', new Date().toISOString()); db.setSetting('backupSnooze', null); }
+  return ok;
+}
+
+function backupDue() {
+  if (db.setting('backupRemind') === false) return false;
+  if (db.sessions().length + Object.keys(db.diary()).length < 5) return false; // erst, wenn es etwas zu sichern gibt
+  const snooze = db.setting('backupSnooze');
+  if (snooze && Date.now() < new Date(snooze).getTime()) return false;
+  const d = daysSince(db.setting('lastBackup'));
+  return d === null || d >= BACKUP_DAYS;
+}
+
+function backupCard() {
+  if (!backupDue()) return '';
+  const d = daysSince(db.setting('lastBackup'));
+  return `<div class="backup-card section">
+    <div><b>Zeit für eine Sicherung</b><span class="small muted" style="display:block">${d === null ? 'Bisher gibt es keine Sicherung.' : `Letzte Sicherung vor ${d} Tagen.`} Eine Datei mit allen Trainings und Einträgen – am besten in „Dateien“ oder iCloud ablegen.</span></div>
+    <div class="row" style="gap:8px;margin-top:10px"><button class="btn btn-sm btn-lime" id="bkNow">Jetzt sichern</button><button class="btn btn-sm btn-ghost" id="bkLater">In 7 Tagen erinnern</button></div>
+  </div>`;
+}
+
+function bindBackupCard() {
+  $('#bkNow')?.addEventListener('click', async () => { if (await downloadBackup()) { toast('Sicherung erstellt'); renderHome(); } });
+  $('#bkLater')?.addEventListener('click', () => { db.setSetting('backupSnooze', new Date(Date.now() + 7 * 86400000).toISOString()); renderHome(); });
 }
 
 function diaryDaySheet(k) {
