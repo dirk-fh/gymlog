@@ -258,7 +258,7 @@ export function historyFor(exId, excludeSessionId) {
   return me().sessions
     .filter(s => s.id !== excludeSessionId)
     .flatMap(s => s.entries.filter(e => e.exId === exId).map(e => ({
-      date: s.date, sessionId: s.id,
+      date: s.date, sessionId: s.id, light: !!e.light,
       sets: e.sets.filter(x => x.done && !x.warm),
     })))
     .filter(h => h.sets.length)

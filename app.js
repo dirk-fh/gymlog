@@ -1,7 +1,7 @@
 import { EXERCISES, GROUPS, MUSCLES, musclesOf } from './exercises.js';
 import { pictoSvg } from './pictograms.js';
-import { FLOW, CYCLE_COMPLAINTS, MEAL_COMPLAINTS, MEALS, normDay, hasEntry, PHASES, keyOf, parseKey, addDays, diffDays, todayKey, cycleInfo, dayStatus, analyze, rangeOf, buildXlsx, buildPdf } from './diary.js';
-import { GOALS, LEVELS, WEEKDAYS, generatePlan, recommend, exerciseTargets, fmtKg, e1rm, exerciseById } from './coach.js';
+import { FLOW, CYCLE_COMPLAINTS, MEAL_COMPLAINTS, MEALS, normDay, hasEntry, PHASES, keyOf, parseKey, addDays, diffDays, todayKey, cycleInfo, dayStatus, analyze, rangeOf, buildXlsx, buildPdf, mealSuggestions, ENERGY, MOOD, trainingByPhase, checkByPhase, sleepEffect, recentChecks } from './diary.js';
+import { GOALS, LEVELS, WEEKDAYS, generatePlan, recommend, exerciseTargets, fmtKg, e1rm, exerciseById, plateau } from './coach.js';
 import * as db from './store.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -190,7 +190,8 @@ function profileSheet() {
     </div>`}
     <div class="section"><p class="eyebrow">Zusatzfunktionen</p>
       <div class="stack"><button class="toggle-row" id="tdiary" aria-pressed="${!!db.setting('diary')}"><span><b>Zyklus</b><span class="small muted" style="display:block">Periode, fruchtbare Tage und Zyklus-Beschwerden</span></span><span class="switch ${db.setting('diary') ? 'on' : ''}"></span></button>
-      <button class="toggle-row" id="tmeals" aria-pressed="${mealsEnabled()}"><span><b>Essen</b><span class="small muted" style="display:block">Mahlzeiten und Beschwerden nach dem Essen</span></span><span class="switch ${mealsEnabled() ? 'on' : ''}"></span></button></div>
+      <button class="toggle-row" id="tmeals" aria-pressed="${mealsEnabled()}"><span><b>Essen</b><span class="small muted" style="display:block">Mahlzeiten und Beschwerden nach dem Essen</span></span><span class="switch ${mealsEnabled() ? 'on' : ''}"></span></button>
+      <button class="toggle-row" id="tcheck" aria-pressed="${checkEnabled()}"><span><b>Tagesform</b><span class="small muted" style="display:block">Schlaf, Energie und Stimmung – kurzer Check auf Home</span></span><span class="switch ${checkEnabled() ? 'on' : ''}"></span></button></div>
     </div>
     <div class="section"><p class="eyebrow">Daten</p>
       <div class="row"><button class="btn btn-sm btn-ghost" id="exp">Sicherung herunterladen</button><label class="btn btn-sm btn-ghost">Sicherung laden<input type="file" id="imp" accept="application/json" hidden></label></div>
@@ -202,6 +203,7 @@ function profileSheet() {
       catch (e) { $('#lerr', body).textContent = e.message; }
     });
     $('#tdiary', body).onclick = () => { const meals = mealsEnabled(); const on = !db.setting('diary'); db.setSetting('diary', on); db.setSetting('meals', meals); closeSheet(); toast(on ? 'Zyklus aktiviert – neuer Reiter unten' : 'Zyklus ausgeblendet (Daten bleiben erhalten)'); route(); };
+    $('#tcheck', body).onclick = () => { const on = !checkEnabled(); db.setSetting('check', on); closeSheet(); toast(on ? 'Tagesform aktiviert' : 'Tagesform ausgeblendet'); route(); };
     $('#tmeals', body).onclick = () => { const on = !mealsEnabled(); db.setSetting('meals', on); closeSheet(); toast(on ? 'Essen aktiviert – neuer Reiter unten' : 'Essen ausgeblendet (Daten bleiben erhalten)'); route(); };
     if (cloud) bindData(body); else bindProfiles(body);
   });
@@ -282,6 +284,7 @@ function renderHome() {
     ${topBar(`${greet},<br><span class="lime">${esc(p.name)}</span>`, fmtDateLong(new Date()))}
     ${hero}
     ${quick}
+    ${checkEnabled() ? checkHomeCard() : ''}
     ${db.setting('diary') ? `<div class="section"><div class="section-head"><h2 class="h-display h-md">Zyklus</h2><a class="small muted" href="#/tagebuch">Kalender ›</a></div><button class="card" data-day="${todayKey()}" style="width:100%;text-align:left">${cycleSummaryHtml(cycleInfo(db.diary()), true)}<div class="small lime" style="margin-top:10px">${ICON.edit} Heute eintragen</div></button></div>` : ''}
     ${mealsEnabled() ? mealHomeCard() : ''}
     ${sessions.length ? `<div class="section"><div class="section-head"><h2 class="h-display h-md">Erholung</h2></div>${recoveryCard()}</div>` : ''}
@@ -304,6 +307,7 @@ function renderHome() {
   $$('[data-sid]').forEach(b => b.onclick = () => sessionSheet(b.dataset.sid));
   bindRecovery(view);
   $('#mealHome')?.addEventListener('click', () => { mealDay = null; mealTab = 'tag'; });
+  if ($('#homeCheck')) bindCheck($('#homeCheck'), todayKey(), () => { const h = $('#ckState'); if (h) h.textContent = '✓ eingetragen'; });
   $$('[data-day]').forEach(b => b.onclick = () => diaryDaySheet(b.dataset.day));
   $('#allTrainings')?.addEventListener('click', () => { progTab = 'trainings'; });
   bindTop();
@@ -508,6 +512,7 @@ function renderTraining() {
         <button class="timer-toggle ${prefs.restTimer ? 'on' : ''}" id="ttoggle" aria-pressed="${prefs.restTimer}">${ICON.clock} Pausen-Timer ${prefs.restTimer ? 'an' : 'aus'}</button>
       </div>
     </div>
+    ${formBanner(s)}
     ${s.entries.length ? '' : `<div class="hero hero-rest" style="min-height:0;margin-bottom:12px"><span class="tag">Freies Training</span><h2 class="h-display h-xl" style="margin:12px 0 8px">Welches Gerät<br>ist frei?</h2><p class="muted" style="margin:0">Wähl die erste Übung. Weitere kommen dazu, wann immer du willst.</p></div>`}
     <div class="stack" id="blocks">${s.entries.map((e, i) => entryHtml(e, i, s, goal, level)).join('')}</div>
     <div class="section stack">
@@ -528,11 +533,13 @@ function renderTraining() {
     renderTraining();
   };
   $('#addex').onclick = () => exercisePicker(ids => {
-    ids.forEach(id => s.entries.push(newEntry(id))); db.saveSession(s); renderTraining();
+    ids.forEach(id => { const en = newEntry(id); if (s.lighter) lightenEntry(en); s.entries.push(en); }); db.saveSession(s); renderTraining();
     requestAnimationFrame(() => $$('.ex-block').pop()?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
   }, s.entries.map(e => e.exId), 'Hinzufügen', true);
   $('#discard').onclick = () => { if (confirm('Training wirklich verwerfen? Die Einträge dieser Einheit werden gelöscht.')) { db.deleteSession(s.id); stopRest(); go('home'); } };
   $('#finish').onclick = () => finishSession(s);
+  $('#lighter')?.addEventListener('click', () => { s.entries.forEach(lightenEntry); s.lighter = true; db.saveSession(s); toast('Gewichte um ca. 10 % reduziert'); renderTraining(); });
+  $('#ckOpen')?.addEventListener('click', () => checkSheet(todayKey(), renderTraining));
 
   const blocks = $('#blocks');
   blocks.oninput = e => {
@@ -590,6 +597,8 @@ function renderTraining() {
       db.saveSession(s); renderTraining();
     } else if (a === 'note') {
       noteSheet(entry.exId, renderTraining);
+    } else if (a === 'plateau') {
+      plateauSheet(s, Number(ei));
     } else if (a === 'info') {
       exerciseSheet(entry.exId);
     }
@@ -609,6 +618,8 @@ function entryHtml(e, i, s, goal, level) {
   const f1 = cardio ? 'min' : 'w', f2 = cardio ? 'lvl' : 'r';
   const l1 = cardio ? 'Minuten' : 'Gewicht kg', l2 = cardio ? 'Stufe' : 'Wdh';
   const note = db.note(e.exId);
+  const pl = cardio ? null : plateau(exObj, hist);
+  const showPl = pl && !['start', 'comeback', 'up'].includes(rec.kind) && !e.light && (prefs.plateauSeen || {})[e.exId] !== hist[0]?.date;
   let workNo = 0;
   return `<div class="ex-block ${e.sets.length && e.sets.every(x => x.done) ? 'complete' : ''}">
     <div class="ex-top">
@@ -616,6 +627,8 @@ function entryHtml(e, i, s, goal, level) {
       <div><h3 class="ex-title">${esc(exObj.name)}</h3><div class="last-time">${lastTxt}</div>${targetTxt}<button class="note-line ${note ? 'has' : ''}" data-a="note" data-ei="${i}">${ICON.edit} ${note ? esc(note) : 'Notiz hinzufügen'}</button></div>
     </div>
     <div class="coach ${rec.kind}"><span class="badge">${badge}</span><span>${esc(rec.text)}</span></div>
+    ${showPl ? `<button class="plateau" data-a="plateau" data-ei="${i}"><span><b>Stillstand seit ${pl.sessions} Einheiten</b><span class="small" style="display:block">Kein neuer Bestwert seit ${pl.days} Tagen – Lösungen ansehen</span></span><span>›</span></button>` : ''}
+    ${e.light ? '<p class="tiny-hint" style="margin:6px 0 0">Heute bewusst leichter – bremst die Steigerung nicht.</p>' : ''}
     <div class="sets">
       <div class="set-head"><span>#</span><span style="text-align:center">${l1}</span><span style="text-align:center">${l2}</span><span></span></div>
       ${e.sets.map((st, si) => `${st.rest ? `<div class="rest-note">${ICON.clock} ${fmtSec(st.rest)} min Pause</div>` : ''}<div class="set-row ${st.done ? 'done' : ''}">
@@ -1025,6 +1038,7 @@ function renderFortschritt() {
   view.innerHTML = `
     ${topBar('Fortschritt', `${sessions.length} Trainings`)}
     ${seg}
+    ${formStatsCard(sessions)}
     <select class="select" id="pex" aria-label="Übung wählen">${trained.map(t => `<option value="${t.id}" ${t.id === progEx ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>
     <div class="card section" style="margin-top:12px">
       <div class="row between"><div><p class="eyebrow">Höchstes Gewicht je Training</p><div class="num" style="font-size:44px;line-height:1">${fmtKg(lastW)}<span class="muted" style="font-size:20px"> kg</span></div></div>
@@ -1180,6 +1194,7 @@ function mealCardHtml(m, x) {
   return `<div class="card diary-card" data-meal="${m.k}">
     <label class="diary-h" for="m_${m.k}">${m.label}</label>
     <textarea id="m_${m.k}" class="input textarea" rows="2" placeholder="${m.hint}">${esc(x.text)}</textarea>
+    <div class="sugg" id="sg_${m.k}"></div>
     <button class="comp-toggle ${open ? 'open' : ''}" data-open="${m.k}"><span>Beschwerden danach</span><b>${x.tags.length || ''}</b></button>
     <div class="comp-box" id="cb_${m.k}" ${open ? '' : 'hidden'}>
       <div class="tag-pick">${MEAL_COMPLAINTS.map(t => `<button class="mus-chip ${x.tags.includes(t) ? 'on' : ''}" data-g="${m.k}" data-t="${esc(t)}">${esc(t)}</button>`).join('')}</div>
@@ -1201,6 +1216,31 @@ function bindMealCards(root, k) {
   };
   const later = () => { if (status) { status.textContent = 'Speichert …'; status.classList.remove('ok'); } clearTimeout(mealSaveTimer); mealSaveTimer = setTimeout(save, 600); };
   $$('textarea, input', root).forEach(el => { el.addEventListener('input', later); el.addEventListener('blur', () => mealSaveTimer && save()); });
+  // Schnelleingabe: häufige Gerichte und "wie gestern" als Vorschlag
+  const all = db.diary(); const yday = all[addDays(k, -1)] || {};
+  const drawSugg = (slot, show) => {
+    const ta = $(`#m_${slot}`, root); const box = $(`#sg_${slot}`, root); const v = ta.value.trim();
+    if (!show && v) { box.innerHTML = ''; return; }
+    const y = String(yday[slot] || '').trim();
+    const list = mealSuggestions(all, slot, ta.value, k).filter(t => v || t !== y);
+    box.innerHTML = [...(y && !v ? [`<button class="sugg-chip y" data-sv="${esc(y)}">↺ wie gestern</button>`] : []), ...list.map(t => `<button class="sugg-chip" data-sv="${esc(t)}">${esc(t)}</button>`)].join('');
+    $$('[data-sv]', box).forEach(b => {
+      b.onmousedown = ev => ev.preventDefault();
+      b.onclick = () => {
+        const t = b.dataset.sv; const cur = ta.value; const parts = cur.split(',');
+        if (parts.length > 1) ta.value = `${parts.slice(0, -1).join(',').trim()}, ${t}`;
+        else if (cur.trim() && t.toLowerCase().includes(cur.trim().toLowerCase())) ta.value = t;
+        else ta.value = cur.trim() ? `${cur.trim()}, ${t}` : t;
+        save(); drawSugg(slot, false);
+      };
+    });
+  };
+  MEALS.forEach(m => {
+    const ta = $(`#m_${m.k}`, root); drawSugg(m.k, false);
+    ta.addEventListener('input', () => drawSugg(m.k, true));
+    ta.addEventListener('focus', () => drawSugg(m.k, true));
+    ta.addEventListener('blur', () => setTimeout(() => drawSugg(m.k, false), 150));
+  });
   $$('[data-g]', root).forEach(b => b.onclick = () => {
     const set = tags[b.dataset.g]; const t = b.dataset.t;
     set.has(t) ? set.delete(t) : set.add(t); b.classList.toggle('on', set.has(t));
@@ -1283,6 +1323,7 @@ function cycleAnalysisView(diary, info) {
       <div class="kv" style="margin-top:4px"><div><b>${info.avgLen}</b><span>Ø Tage</span></div><div><b>${info.avgPeriod}</b><span>Ø Periode</span></div><div><b>${info.used}</b><span>Zyklen</span></div></div>
       ${info.cycles.length ? `<div class="section" style="margin-top:14px">${info.cycles.slice(-6).reverse().map(c => `<div class="pr-row" style="grid-template-columns:1fr auto auto;gap:14px"><span class="small">ab ${fmtKey(c.start)}</span><span class="small muted">${c.periodLen} Tage Periode</span><b class="small">${c.length} Tage</b></div>`).join('')}</div>` : ''}
     </div>
+    ${trainingPhaseCard(diary, info)}${checkPhaseCard(diary, info)}
     ${Object.keys(a.cycleCount).length ? `<div class="card section"><p class="eyebrow">Zyklus-Beschwerden</p>${hbars(a.cycleCount)}</div>` : ''}
     ${tags.length ? `<div class="card section"><p class="eyebrow">Beschwerden nach Zyklusphase</p>
       <div class="phase-table"><span></span>${PHASES.map(p => `<span class="ph">${phaseShort[p]}</span>`).join('')}
@@ -1381,6 +1422,171 @@ function diaryDaySheet(k) {
     $('#dnext', body).onclick = () => { if (!atEnd) { persist(); diaryDaySheet(addDays(k, 1)); } };
   });
 }
+// ---------- Tagesform ----------
+function checkEnabled() { return db.setting('check') !== false; }
+const fmt1 = v => v == null ? '–' : Number(v).toLocaleString('de-DE', { maximumFractionDigits: 1 });
+const pctTxt = v => { const n = Math.round(v * 100); return n === 0 ? '±0 %' : `${n > 0 ? '+' : '−'}${Math.abs(n)} %`; };
+
+function checkHtml(k) {
+  const c = db.diaryDay(k).check || {};
+  const scale = (f, labels) => `<div class="ck-scale">${[1, 2, 3, 4, 5].map(v => `<button class="${c[f] === v ? 'on' : ''}" data-ck="${f}" data-v="${v}" aria-label="${labels[v - 1]}">${v}</button>`).join('')}</div>
+    <div class="ck-cap"><span>${labels[0]}</span><span>${labels[4]}</span></div>`;
+  return `<div class="ck-row"><span class="ck-l">Schlaf</span><div class="ck-sleep"><button data-sl="-0.5" aria-label="weniger Schlaf">−</button><b id="ckSleep">${c.sleep != null ? `${fmt1(c.sleep)} h` : '– h'}</b><button data-sl="0.5" aria-label="mehr Schlaf">+</button></div></div>
+    <div class="ck-row"><span class="ck-l">Energie</span><div>${scale('energy', ENERGY)}</div></div>
+    <div class="ck-row"><span class="ck-l">Stimmung</span><div>${scale('mood', MOOD)}</div></div>`;
+}
+
+function bindCheck(root, k, after) {
+  const update = fn => { const e = { ...db.diaryDay(k) }; const c = { ...(e.check || {}) }; fn(c); e.check = c; db.setDiaryDay(k, e); after?.(); return c; };
+  $$('[data-sl]', root).forEach(b => b.onclick = () => {
+    const c = update(c => { c.sleep = c.sleep == null ? 7 : Math.min(12, Math.max(0, c.sleep + Number(b.dataset.sl))); });
+    $('#ckSleep', root).textContent = `${fmt1(c.sleep)} h`;
+  });
+  $$('[data-ck]', root).forEach(b => b.onclick = () => {
+    const f = b.dataset.ck, v = Number(b.dataset.v);
+    update(c => { c[f] = v; if (c.sleep == null) c.sleep = 7; });
+    $$(`[data-ck="${f}"]`, root).forEach(x => x.classList.toggle('on', x === b));
+    const sl = $('#ckSleep', root); if (sl.textContent.startsWith('–')) sl.textContent = '7 h';
+  });
+}
+
+function checkHomeCard() {
+  const done = !!db.diaryDay(todayKey()).check;
+  return `<div class="section"><div class="section-head"><h2 class="h-display h-md">Tagesform</h2><span class="small muted" id="ckState">${done ? '✓ eingetragen' : 'in 5 Sekunden'}</span></div>
+    <div class="card daycheck" id="homeCheck">${checkHtml(todayKey())}</div></div>`;
+}
+
+function checkSheet(k, after) {
+  openSheet(`<div class="sheet-grip"></div><h2 class="h-display h-lg" style="margin-bottom:14px">Wie geht's dir heute?</h2>
+    <div class="card daycheck">${checkHtml(k)}</div>
+    <button class="btn btn-lime btn-block section" id="ckDone">Fertig</button>`, body => {
+    bindCheck(body, k);
+    $('#ckDone', body).onclick = () => { closeSheet(); after?.(); };
+  });
+}
+
+// ---------- Training nach Zyklusphase und Tagesform ----------
+const TRAIN_HINT = {
+  'Menstruation': 'Hör auf deinen Körper: Bei Krämpfen oder starker Blutung ist leichteres Training völlig okay – Bewegung lindert bei vielen sogar die Beschwerden.',
+  'Follikelphase': 'Die Energie steigt bei vielen jetzt an – gute Phase, um Gewichte zu steigern.',
+  'Fruchtbare Tage': 'Viele fühlen sich rund um den Eisprung besonders stark – eine gute Gelegenheit für Bestwerte. Auf saubere Technik achten.',
+  'Lutealphase': 'Kraft und Ausdauer können etwas nachlassen, der Körper ist wärmer. Gewicht halten statt steigern ist völlig in Ordnung – mehr trinken.',
+};
+
+function dayForm() {
+  const k = todayKey(); const diary = db.diary(); const e = normDay(diary[k]);
+  const f = { reasons: [], light: false, check: e.check, phase: null };
+  if (db.setting('diary')) {
+    const info = cycleInfo(diary);
+    const st = info.hasData ? dayStatus(info, diary, k) : {};
+    if (st.phase) {
+      f.phase = st.phase; f.cycleDay = st.cycleDay;
+      const tp = trainingByPhase(db.sessions().filter(x => x.finished), diary, info);
+      const p = tp.phases[st.phase];
+      if (tp.n >= 6 && p?.n >= 2) f.own = p.avg;
+      if (st.phase === 'Menstruation' && (e.period === 'stark' || e.cycleTags.some(t => ['Krämpfe', 'Unterleibsschmerzen'].includes(t)))) { f.light = true; f.reasons.push(e.period === 'stark' ? 'starke Periode' : 'Unterleibsbeschwerden'); }
+    }
+  }
+  const c = e.check;
+  if (c?.sleep != null && c.sleep < 6) { f.light = true; f.reasons.push(`nur ${fmt1(c.sleep)} h Schlaf`); }
+  if (c?.energy && c.energy <= 2) { f.light = true; f.reasons.push('wenig Energie'); }
+  return f;
+}
+
+function formBanner(s) {
+  const f = dayForm();
+  const askCheck = checkEnabled() && !f.check;
+  if (!f.phase && !f.reasons.length && !askCheck) return '';
+  const canLighten = s.entries.some(e => ex(e.exId)?.type !== 'cardio' && e.sets.some(x => !x.done && !x.warm && Number(x.w) > 0));
+  return `<div class="form-banner ${f.light ? 'warn' : ''}">
+    ${f.phase ? `<p class="eyebrow" style="margin:0 0 4px">Zyklustag ${f.cycleDay} · ${f.phase}</p><p class="small" style="margin:0">${TRAIN_HINT[f.phase]}${f.own != null ? ` <b>Deine Daten: in dieser Phase im Schnitt ${pctTxt(f.own)} Kraft.</b>` : ''}</p>` : ''}
+    ${f.reasons.length ? `<p class="small" style="margin:${f.phase ? '8px' : '0'} 0 0"><b>Heute ${f.reasons.join(' und ')}</b> – Gewicht halten oder etwas leichter trainieren ist völlig okay.</p>` : ''}
+    ${f.light && canLighten && !s.lighter ? `<button class="btn btn-sm" id="lighter" style="margin-top:10px">Heute 10 % leichter</button>` : ''}
+    ${s.lighter ? '<p class="small muted" style="margin:8px 0 0">Heute leichter – bremst deine Steigerung nicht.</p>' : ''}
+    ${askCheck ? `<button class="link-btn" id="ckOpen" style="margin-top:${f.phase || f.reasons.length ? '8px' : '0'}">Tagesform eintragen ›</button>` : ''}
+  </div>`;
+}
+
+function lightenEntry(entry) {
+  const e = ex(entry.exId); if (!e || e.type === 'cardio' || entry.light) return;
+  const step = e.step || 2.5;
+  entry.light = true;
+  entry.sets.forEach(x => { if (!x.done && !x.warm && Number(x.w) > 0) x.w = Math.max(0, Math.round(Number(x.w) * 0.9 / step) * step); });
+}
+
+// ---------- Stillstand ----------
+function altsFor(e, s) {
+  const prim = Object.entries(musclesOf(e)).filter(([, w]) => w >= 1).map(([m]) => m);
+  return allExercises()
+    .filter(x => x.id !== e.id && x.type !== 'cardio' && !s.entries.some(en => en.exId === x.id))
+    .map(x => { const ms = musclesOf(x); return { x, sc: prim.reduce((a, m) => a + (ms[m] || 0), 0) }; })
+    .filter(o => o.sc >= 1).sort((a, b) => b.sc - a.sc).slice(0, 4).map(o => o.x);
+}
+
+function plateauSheet(s, ei) {
+  const entry = s.entries[ei]; const e = ex(entry.exId);
+  const hist = db.historyFor(entry.exId, s.id); const pl = plateau(e, hist);
+  if (!pl) return;
+  const { goal, level } = goalOf(); const t = exerciseTargets(e, goal, level);
+  const alts = altsFor(e, s);
+  const rc = recentChecks(db.diary(), 14);
+  const range = t.repMax <= 10 ? '10–15 Wdh. mit etwas weniger Gewicht' : '6–8 Wdh. mit mehr Gewicht';
+  openSheet(`<div class="sheet-grip"></div>
+    <span class="tag">Stillstand</span>
+    <h2 class="h-display h-lg" style="margin:10px 0 6px">${esc(e.name)}</h2>
+    <p class="small muted" style="margin:0 0 14px">Seit ${pl.sessions} Einheiten (${pl.days} Tage) kein neuer Bestwert. Das ist normal – der Körper braucht dann einen neuen Reiz. Wähl eine Möglichkeit:</p>
+    <div class="stack">
+      <div class="card opt"><b>1 · Leichte Einheit</b><p class="small muted">Heute ca. 10 % weniger Gewicht, saubere Technik, nicht bis ans Limit. Danach geht es normal weiter – oft mit neuem Schwung.</p>${entry.light ? '<p class="small lime" style="margin:0">Heute schon leichter ✓</p>' : '<button class="btn btn-sm" id="plLight">Heute leichter</button>'}</div>
+      <div class="card opt"><b>2 · Variante für 3–4 Wochen</b><p class="small muted">Gleiche Muskeln, anderer Reiz. Tippen tauscht die Übung in diesem Training.</p>
+        ${alts.length ? alts.map(a => { const l = db.historyFor(a.id)[0]; return `<button class="alt-row" data-alt="${a.id}">${img(a)}<span>${esc(a.name)}</span><span class="small muted">${l ? `${fmtKg(Math.max(...l.sets.map(x => x.w || 0)))} kg` : 'neu'}</span></button>`; }).join('') : '<p class="small muted" style="margin:0">Keine passende Alternative im Katalog.</p>'}</div>
+      <div class="card opt"><b>3 · Anderer Wiederholungsbereich</b><p class="small muted" style="margin-bottom:0">Für 3–4 Wochen ${range} statt ${t.repMin}–${t.repMax} Wdh. Danach zurück zum gewohnten Bereich.</p></div>
+      <div class="card opt"><b>4 · Erholung prüfen</b><p class="small muted" style="margin-bottom:0">${rc.sleep != null ? `Dein Schlaf in den letzten 2 Wochen: Ø ${fmt1(rc.sleep)} h. ${rc.sleep < 7 ? 'Mehr Schlaf ist einer der stärksten Hebel für Kraft.' : 'Das passt gut.'} ` : ''}Genug Schlaf (7+ h), ausreichend Eiweiß und Kalorien sind oft der Schlüssel.</p></div>
+    </div>
+    <button class="btn btn-ghost btn-block section" id="plHide">Ausblenden bis zum nächsten Training</button>`, body => {
+    $('#plLight', body)?.addEventListener('click', () => { lightenEntry(entry); db.saveSession(s); closeSheet(); toast('Gewicht um ca. 10 % reduziert'); renderTraining(); });
+    $$('[data-alt]', body).forEach(b => b.onclick = () => { const en = newEntry(b.dataset.alt); if (s.lighter) lightenEntry(en); s.entries[ei] = en; db.saveSession(s); closeSheet(); toast(`Getauscht: ${ex(b.dataset.alt).name}`); renderTraining(); });
+    $('#plHide', body).onclick = () => { prefs.plateauSeen = { ...(prefs.plateauSeen || {}), [entry.exId]: hist[0]?.date }; savePrefs(); closeSheet(); renderTraining(); };
+  });
+}
+
+// ---------- Auswertungs-Karten ----------
+const PHASE_SHORT = { 'Menstruation': 'Periode', 'Follikelphase': 'Follikel', 'Fruchtbare Tage': 'Fruchtbar', 'Lutealphase': 'Luteal' };
+
+function trainingPhaseCard(diary, info) {
+  if (!info.hasData) return '';
+  const tp = trainingByPhase(db.sessions().filter(s => s.finished), diary, info);
+  const rows = PHASES.map(p => ({ p, ...tp.phases[p] }));
+  const max = Math.max(0.03, ...rows.filter(r => r.avg != null).map(r => Math.abs(r.avg)));
+  return `<div class="card section"><p class="eyebrow">Training & Zyklus</p>
+    ${tp.n >= 6 ? rows.map(r => `<div class="dev-row"><span>${PHASE_SHORT[r.p]}</span><div class="dev"><i class="${(r.avg || 0) >= 0 ? 'pos' : 'neg'}" style="width:${r.avg == null ? 0 : Math.abs(r.avg) / max * 50}%"></i></div><b>${r.n >= 2 ? pctTxt(r.avg) : '–'}</b></div>`).join('')
+      + '<p class="tiny-hint">Kraft im Vergleich zu deinem Schnitt der umliegenden Wochen. „–“ = noch zu wenige Trainings in dieser Phase.</p>'
+      : `<p class="small muted" style="margin:0">Ab etwa 6 Trainings mit eingetragenem Zyklus zeigt die App, in welcher Phase du stärker oder schwächer bist (bisher ${tp.n}).</p>`}
+  </div>`;
+}
+
+function checkPhaseCard(diary, info) {
+  if (!checkEnabled() || !info.hasData) return '';
+  const cp = checkByPhase(diary, info);
+  if (cp.n < 5) return '';
+  return `<div class="card section"><p class="eyebrow">Tagesform & Zyklus</p>
+    <div class="phase-table form-table"><span></span><span class="ph">Schlaf</span><span class="ph">Energie</span><span class="ph">Stimmung</span>
+    ${PHASES.map(p => { const x = cp.phases[p]; return `<span class="pt">${PHASE_SHORT[p]}</span><span class="pc">${x.sleep != null ? `${fmt1(x.sleep)} h` : ''}</span><span class="pc">${fmt1(x.energy)}</span><span class="pc">${fmt1(x.mood)}</span>`; }).join('')}</div>
+    <p class="tiny-hint">Durchschnitt je Phase · Energie und Stimmung von 1 bis 5.</p></div>`;
+}
+
+function formStatsCard(sessions) {
+  if (!checkEnabled()) return '';
+  const diary = db.diary(); const rc = recentChecks(diary, 7);
+  if (!rc.n) return '';
+  const se = sleepEffect(sessions, diary);
+  const d = se ? se.lo - se.hi : 0;
+  return `<div class="card" style="margin-bottom:12px"><p class="eyebrow">Tagesform · letzte 7 Tage</p>
+    <div class="kv" style="margin-top:4px"><div><b>${fmt1(rc.sleep)} h</b><span>Ø Schlaf</span></div><div><b>${fmt1(rc.energy)}</b><span>Ø Energie</span></div><div><b>${fmt1(rc.mood)}</b><span>Ø Stimmung</span></div></div>
+    ${se ? `<p class="small" style="margin:12px 0 0">Mit weniger als 7 h Schlaf warst du im Training im Schnitt <b>${Math.abs(Math.round(d * 100))} % ${d < 0 ? 'schwächer' : 'stärker'}</b> als nach ausreichend Schlaf (${se.nLo} bzw. ${se.nHi} Einheiten).</p>`
+      : '<p class="tiny-hint">Nach ein paar Wochen zeigt die App hier, wie sich dein Schlaf auf die Kraft auswirkt.</p>'}
+  </div>`;
+}
+
 // ---------- Körperdaten ----------
 const BODY_FIELDS = [
   { k: 'weight', l: 'Körpergewicht', u: 'kg', step: 0.1 },

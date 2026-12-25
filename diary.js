@@ -3,6 +3,8 @@
 // (bis zu) 6 Zyklen, neuere zählen stärker. Ohne Daten gelten Standardwerte.
 // Wichtig: Das ist eine Schätzung und keine Verhütungsmethode.
 
+import { e1rm } from './coach.js';
+
 export const FLOW = { leicht: 'Leicht', mittel: 'Mittel', stark: 'Stark' };
 // Beschwerden rund um den Zyklus und Beschwerden nach dem Essen werden getrennt erfasst
 export const CYCLE_COMPLAINTS = ['Krämpfe', 'Unterleibsschmerzen', 'Rückenschmerzen', 'Kopfschmerzen', 'Müdigkeit', 'Brustspannen',
@@ -21,6 +23,7 @@ export function normDay(e = {}) {
     period: e.period || null,
     cycleTags: e.cycleTags || e.tags || [],
     cycleNote: e.cycleNote || e.complaints || '',
+    check: e.check || null,
     meals: Object.fromEntries(MEALS.map(m => [m.k, { text: e[m.k] || '', tags: e[m.k + 'Tags'] || [], note: e[m.k + 'Note'] || '' }])),
   };
 }
@@ -166,7 +169,8 @@ export function exportRows(diary, info, from, to) {
   for (let k = from; diffDays(k, to) >= 0; k = addDays(k, 1)) {
     const st = dayStatus(info, diary, k); const d = normDay(diary[k]);
     const row = { Datum: deDate(k), Tag: WD[parseKey(k).getDay()], Zyklustag: st.cycleDay ?? '', Phase: phaseLabel(st),
-      Periode: d.period ? FLOW[d.period] : '', 'Zyklus-Beschwerden': joinC(d.cycleTags, d.cycleNote) };
+      Periode: d.period ? FLOW[d.period] : '', 'Zyklus-Beschwerden': joinC(d.cycleTags, d.cycleNote),
+      'Schlaf (h)': d.check?.sleep ?? '', 'Energie (1–5)': d.check?.energy ?? '', 'Stimmung (1–5)': d.check?.mood ?? '' };
     for (const m of MEALS) { row[m.name] = d.meals[m.k].text; row[`Beschwerden ${m.name}`] = joinC(d.meals[m.k].tags, d.meals[m.k].note); }
     rows.push(row);
   }
@@ -203,7 +207,7 @@ export async function buildXlsx({ diary, info, from, to }) {
   const XLSX = await import('https://cdn.jsdelivr.net/npm/xlsx@0.18.5/+esm');
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.json_to_sheet(exportRows(diary, info, from, to));
-  ws['!cols'] = [10, 4, 9, 22, 8, 30, 30, 26, 30, 26, 30, 26].map(w => ({ wch: w }));
+  ws['!cols'] = [10, 4, 9, 22, 8, 30, 9, 12, 13, 30, 26, 30, 26, 30, 26].map(w => ({ wch: w }));
   ws['!autofilter'] = { ref: ws['!ref'] };
   XLSX.utils.book_append_sheet(wb, ws, 'Tagebuch');
   const mr = mealRows(diary, info, from, to);
@@ -258,14 +262,14 @@ export async function buildPdf({ diary, info, from, to, name }) {
   for (let k = from; diffDays(k, to) >= 0; k = addDays(k, 1)) {
     if (!diary[k]) continue;
     const st = dayStatus(info, diary, k); const d = normDay(diary[k]);
-    const cyc = [d.period ? `Periode: ${FLOW[d.period]}` : '', joinC(d.cycleTags, d.cycleNote)].filter(Boolean).join('\n');
+    const cyc = [d.period ? `Periode: ${FLOW[d.period]}` : '', joinC(d.cycleTags, d.cycleNote), checkText(d.check)].filter(Boolean).join('\n');
     body.push([`${WD[parseKey(k).getDay()]} ${deDate(k)}`, st.cycleDay ?? '', phaseLabel(st), cyc,
       ...MEALS.map(m => ({ text: d.meals[m.k].text, comp: joinC(d.meals[m.k].tags, d.meals[m.k].note) }))]);
   }
   const mealCell = v => v.comp ? `${v.text || '–'}\n» ${v.comp}` : v.text;
   autoTable(doc, {
     startY: doc.lastAutoTable.finalY + 5,
-    head: [['Datum', 'ZT', 'Phase', 'Zyklus & Beschwerden', 'Frühstück', 'Mittagessen', 'Abendessen']],
+    head: [['Datum', 'ZT', 'Phase', 'Zyklus & Tagesform', 'Frühstück', 'Mittagessen', 'Abendessen']],
     body: body.map(r => [...r.slice(0, 4), ...r.slice(4).map(mealCell)]),
     styles: { fontSize: 7.5, cellPadding: 1.5, overflow: 'linebreak', valign: 'top', textColor: ink },
     headStyles: { fillColor: ink, textColor: 255, fontStyle: 'bold' },
@@ -315,4 +319,88 @@ export async function buildPdf({ diary, info, from, to, name }) {
     doc.text(`Seite ${i} von ${pages}`, 283, 203, { align: 'right' });
   }
   return doc.output('blob');
+}
+// ---------- Tagesform (Schlaf, Energie, Stimmung) ----------
+export const ENERGY = ['sehr müde', 'müde', 'normal', 'fit', 'topfit'];
+export const MOOD = ['schlecht', 'gedrückt', 'okay', 'gut', 'sehr gut'];
+export const checkText = c => c ? [c.sleep != null ? `Schlaf ${String(c.sleep).replace('.', ',')} h` : '', c.energy ? `Energie ${c.energy}/5` : '', c.mood ? `Stimmung ${c.mood}/5` : ''].filter(Boolean).join(' · ') : '';
+const avg = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
+
+// ---------- Schnelleingabe ----------
+// Häufig eingetragene Gerichte (gleiche Mahlzeit zählt doppelt), gefiltert nach dem zuletzt getippten Teil
+export function mealSuggestions(diary, slot, query = '', excludeKey = '') {
+  const cnt = {};
+  for (const [k, e] of Object.entries(diary)) {
+    if (k === excludeKey) continue;
+    for (const m of MEALS) {
+      const t = String(e[m.k] || '').trim(); if (!t) continue;
+      const key = t.toLowerCase();
+      cnt[key] ||= { t, n: 0, last: '' };
+      cnt[key].n += m.k === slot ? 2 : 1;
+      if (k > cnt[key].last) cnt[key].last = k;
+    }
+  }
+  const all = query.trim().toLowerCase();
+  const q = query.split(',').pop().trim().toLowerCase();
+  return Object.values(cnt)
+    .filter(x => x.t.toLowerCase() !== all && x.t.toLowerCase() !== q && (!q || x.t.toLowerCase().includes(q)))
+    .sort((a, b) => b.n - a.n || b.last.localeCompare(a.last)).slice(0, 4).map(x => x.t);
+}
+
+// ---------- Training im Verhältnis zur eigenen Form ----------
+// Für jede Übung wird die beste Leistung (geschätztes Maximum) einer Einheit mit dem Schnitt der
+// Einheiten dieser Übung in ±4 Wochen verglichen. So stört der normale Fortschritt den Vergleich kaum.
+export function sessionStrength(sessions) {
+  const byEx = {};
+  for (const s of sessions) for (const e of s.entries) {
+    const sets = e.sets.filter(x => x.done && !x.warm && x.w > 0 && x.r > 0);
+    if (!sets.length || e.light) continue;
+    (byEx[e.exId] ||= []).push({ t: new Date(s.date).getTime(), b: Math.max(...sets.map(x => e1rm(x.w, x.r))), sid: s.id });
+  }
+  const rel = {};
+  for (const list of Object.values(byEx)) for (const x of list) {
+    const near = list.filter(y => Math.abs(y.t - x.t) <= 28 * 86400000);
+    if (near.length < 3) continue;
+    (rel[x.sid] ||= []).push(x.b / avg(near.map(y => y.b)) - 1);
+  }
+  return sessions.filter(s => rel[s.id]).map(s => ({ key: keyOf(new Date(s.date)), rel: avg(rel[s.id]) }));
+}
+
+export function trainingByPhase(sessions, diary, info) {
+  const out = Object.fromEntries(PHASES.map(p => [p, []])); let n = 0;
+  if (!info.hasData) return { phases: {}, n };
+  for (const x of sessionStrength(sessions)) {
+    const st = dayStatus(info, diary, x.key);
+    if (st.phase) { out[st.phase].push(x.rel); n++; }
+  }
+  return { phases: Object.fromEntries(PHASES.map(p => [p, { n: out[p].length, avg: avg(out[p]) }])), n };
+}
+
+export function checkByPhase(diary, info) {
+  const out = Object.fromEntries(PHASES.map(p => [p, { sleep: [], energy: [], mood: [] }])); let n = 0;
+  if (!info.hasData) return { phases: {}, n };
+  for (const [k, e] of Object.entries(diary)) {
+    if (!e.check) continue;
+    const st = dayStatus(info, diary, k); if (!st.phase) continue;
+    n++;
+    for (const f of ['sleep', 'energy', 'mood']) if (e.check[f] != null) out[st.phase][f].push(Number(e.check[f]));
+  }
+  return { phases: Object.fromEntries(PHASES.map(p => [p, { n: out[p].energy.length, sleep: avg(out[p].sleep), energy: avg(out[p].energy), mood: avg(out[p].mood) }])), n };
+}
+
+// Kraft an Tagen mit wenig (< 7 h) vs. genug Schlaf
+export function sleepEffect(sessions, diary) {
+  const lo = [], hi = [];
+  for (const x of sessionStrength(sessions)) {
+    const sl = diary[x.key]?.check?.sleep; if (sl == null) continue;
+    (Number(sl) < 7 ? lo : hi).push(x.rel);
+  }
+  return lo.length >= 3 && hi.length >= 3 ? { lo: avg(lo), hi: avg(hi), nLo: lo.length, nHi: hi.length } : null;
+}
+
+export function recentChecks(diary, days = 7) {
+  const t = todayKey(); const list = [];
+  for (let i = 0; i < days; i++) { const c = diary[addDays(t, -i)]?.check; if (c) list.push(c); }
+  const pick = f => avg(list.filter(c => c[f] != null).map(c => Number(c[f])));
+  return { n: list.length, sleep: pick('sleep'), energy: pick('energy'), mood: pick('mood') };
 }

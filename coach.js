@@ -125,6 +125,8 @@ export function recommend(ex, history, goalKey, levelKey, now = Date.now()) {
     return { kind: 'hold', minutes: t.minutes, level: s.lvl ?? null, text: `Zieldauer erreicht – Stufe/Tempo leicht erhöhen, wenn es sich locker anfühlt` };
   }
 
+  // Bewusst leichtere Einheiten (Zyklus, wenig Schlaf, Deload) bremsen die Steigerung nicht aus
+  if (history[0]?.light) { const real = history.filter(h => !h.light); if (real.length) history = real; }
   const last = history[0];
   if (!last || !last.sets.length) {
     return {
@@ -169,6 +171,19 @@ export function recommend(ex, history, goalKey, levelKey, now = Date.now()) {
   const minR = Math.min(...top.map(s => s.r || 0));
   return { kind: 'hold', weight: lastW, reps: Math.min(t.repMax, minR + 1), ...t, lastW,
     text: `Gewicht halten, +1 Wdh. pro Satz anpeilen (Ziel ${t.repMax})` };
+}
+
+// Stillstand: seit mindestens 3 Einheiten (über 10+ Tage) kein neues geschätztes Maximum
+export function plateau(ex, history) {
+  if (!ex || ex.type === 'cardio') return null;
+  const h = history.filter(x => !x.light);
+  if (h.length < 4) return null;
+  const best = x => Math.max(0, ...x.sets.map(s => e1rm(s.w, s.r)));
+  let rec = 0, since = 0, recDate = null;
+  h.slice().reverse().forEach(x => { const b = best(x); if (b > rec * 1.005) { rec = b; since = 0; recDate = x.date; } else since++; });
+  if (since < 3 || !recDate) return null;
+  const days = (new Date(h[0].date) - new Date(recDate)) / DAY;
+  return days >= 10 ? { sessions: since, since: recDate, days: Math.round(days) } : null;
 }
 
 export function fmtKg(w) {
