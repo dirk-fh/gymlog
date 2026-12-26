@@ -322,6 +322,105 @@ export async function fetchPartner() {
   return data ? { ...data.data, updatedAt: data.updated_at } : null;
 }
 
+// ---------- Rezepte (Cloud: braucht setup-rezepte.sql, Link-Import zusätzlich die Edge Function) ----------
+// Rezepte liegen in einer eigenen Tabelle, damit beide Personen eines Paares darauf zugreifen können.
+// Lokaler Modus: nur zum Ausprobieren im Browser (ohne Link-Import).
+const RECIPE_TABLE = 'gymlog_recipes', RECIPE_BUCKET = 'gymlog-recipes';
+const recipeKey = () => 'gymlog.recipes.' + (user?.id || 'local');
+export function cachedRecipes() { try { return JSON.parse(localStorage.getItem(recipeKey())) || []; } catch { return []; } }
+function setRecipeCache(list) { try { localStorage.setItem(recipeKey(), JSON.stringify(list)); } catch { /* Speicher voll: Liste kommt beim nächsten Mal aus dem Netz */ } }
+function recipeError(error) {
+  const m = error?.message || String(error || '');
+  if (/gymlog_recipes|schema cache|does not exist|PGRST20|bucket not found|42P01/i.test(m)) return new Error('setup');
+  if (/fetch|network|Failed to send/i.test(m) || !navigator.onLine) return new Error('offline');
+  return new Error(m || 'error');
+}
+export async function fetchRecipes() {
+  if (!cloudEnabled) return cachedRecipes();
+  if (!client || !user) throw new Error('offline');
+  let res; try { res = await client.from(RECIPE_TABLE).select('id, owner, data, updated_at'); } catch (e) { throw recipeError(e); }
+  if (res.error) throw recipeError(res.error);
+  const list = res.data.map(r => ({ ...r.data, id: r.id, owner: r.owner, updatedAt: r.updated_at }));
+  setRecipeCache(list);
+  return list;
+}
+export async function saveRecipe(r) {
+  const { owner, updatedAt, ...data } = r;
+  const now = new Date().toISOString();
+  if (!cloudEnabled) {
+    const list = cachedRecipes().filter(x => x.id !== r.id);
+    const saved = { ...data, owner: 'local', updatedAt: now };
+    list.push(saved); setRecipeCache(list);
+    return saved;
+  }
+  if (!client || !user) throw new Error('offline');
+  let res;
+  try {
+    res = owner
+      ? await client.from(RECIPE_TABLE).update({ data, updated_at: now }).eq('id', r.id).select('owner').single()
+      : await client.from(RECIPE_TABLE).insert({ id: r.id, data, updated_at: now }).select('owner').single();
+  } catch (e) { throw recipeError(e); }
+  if (res.error) throw recipeError(res.error);
+  const saved = { ...data, owner: res.data.owner, updatedAt: now };
+  setRecipeCache([...cachedRecipes().filter(x => x.id !== r.id), saved]);
+  return saved;
+}
+export async function deleteRecipe(r) {
+  if (cloudEnabled) {
+    if (!client || !user) throw new Error('offline');
+    const files = [r.image, r.pdf].filter(p => p && !String(p).startsWith('data:'));
+    if (files.length) await client.storage.from(RECIPE_BUCKET).remove(files).catch(() => {});
+    const { error } = await client.from(RECIPE_TABLE).delete().eq('id', r.id);
+    if (error) throw recipeError(error);
+  }
+  setRecipeCache(cachedRecipes().filter(x => x.id !== r.id));
+}
+const blobToDataUrl = blob => new Promise((ok, fail) => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.onerror = fail; fr.readAsDataURL(blob); });
+// Lädt eine Datei (PDF oder Bild) hoch und liefert den Speicherpfad
+export async function uploadRecipeFile(owner, name, blob) {
+  if (!cloudEnabled) return blobToDataUrl(blob);
+  if (!client || !user) throw new Error('offline');
+  const path = `${owner || user.id}/${name}`;
+  const { error } = await client.storage.from(RECIPE_BUCKET).upload(path, blob, { upsert: true, contentType: blob.type });
+  if (error) throw recipeError(error);
+  return path;
+}
+export async function removeRecipeFile(path) {
+  if (cloudEnabled && client && path && !String(path).startsWith('data:')) await client.storage.from(RECIPE_BUCKET).remove([path]).catch(() => {});
+}
+const signed = new Map();
+// Adresse zum Anzeigen einer Datei (zeitlich begrenzt gültig, da der Speicher privat ist)
+export async function recipeFileUrl(path) {
+  if (!path) return null;
+  if (String(path).startsWith('data:')) return path;
+  const hit = signed.get(path);
+  if (hit && hit.until > Date.now()) return hit.url;
+  const { data, error } = await client.storage.from(RECIPE_BUCKET).createSignedUrl(path, 3600);
+  if (error) throw recipeError(error);
+  signed.set(path, { url: data.signedUrl, until: Date.now() + 50 * 60000 });
+  return data.signedUrl;
+}
+export async function recipeFileData(path) {
+  const url = await recipeFileUrl(path);
+  if (!url || url.startsWith('data:')) return url;
+  const res = await fetch(url); if (!res.ok) throw new Error('offline');
+  return blobToDataUrl(await res.blob());
+}
+// Rezept-Webseite über die Edge Function "rezept-import" auslesen
+export async function importRecipeUrl(url) {
+  if (!cloudEnabled) throw new Error('local');
+  if (!client || !user) throw new Error('offline');
+  let res; try { res = await client.functions.invoke('rezept-import', { body: { url } }); } catch { throw new Error('offline'); }
+  if (res.error) {
+    const st = res.error.context?.status;
+    let body = null; try { body = await res.error.context?.json(); } catch { /* keine Details */ }
+    if (st === 404 && !body?.error) throw new Error('setup_fn');
+    if (body?.error) throw new Error(body.error);
+    throw new Error(navigator.onLine ? (res.error.name === 'FunctionsFetchError' ? 'setup_fn' : 'unreachable') : 'offline');
+  }
+  return res.data;
+}
+
 // ---------- Sicherung ----------
 export function exportJson() { return JSON.stringify(cloudEnabled ? toDoc() : state, null, 2); }
 export function importJson(text) {

@@ -1,6 +1,6 @@
 // Service Worker: macht die App offline-fähig und installierbar.
-const VERSION = 'gymlog-v20';
-const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'coach.js', 'store.js', 'exercises.js', 'pictograms.js', 'diary.js', 'config.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png'];
+const VERSION = 'gymlog-v21';
+const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'coach.js', 'store.js', 'exercises.js', 'pictograms.js', 'diary.js', 'recipes.js', 'config.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));

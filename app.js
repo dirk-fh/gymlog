@@ -3,6 +3,7 @@ import { pictoSvg } from './pictograms.js';
 import { FLOW, CYCLE_COMPLAINTS, MEAL_COMPLAINTS, MEALS, normDay, hasEntry, PHASES, keyOf, parseKey, addDays, diffDays, todayKey, cycleInfo, dayStatus, analyze, rangeOf, buildXlsx, buildPdf, buildDoctorPdf, mealSuggestions, ENERGY, MOOD, trainingByPhase, checkByPhase, sleepEffect, recentChecks } from './diary.js';
 import { GOALS, LEVELS, WEEKDAYS, generatePlan, recommend, exerciseTargets, fmtKg, e1rm, exerciseById, plateau } from './coach.js';
 import * as db from './store.js';
+import { newRecipe, parseImport, groupsToText, textToGroups, stepsToText, textToSteps, shrinkImage as shrinkRecipeImage, buildRecipePdf, pdfFileName } from './recipes.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
@@ -80,7 +81,7 @@ function closeSheet() {
 }
 
 // ---------- Router ----------
-const routes = { home: renderHome, training: renderTraining, uebungen: renderUebungen, plan: renderPlan, fortschritt: renderFortschritt, tagebuch: renderTagebuch, essen: renderEssen };
+const routes = { home: renderHome, training: renderTraining, uebungen: renderUebungen, plan: renderPlan, fortschritt: renderFortschritt, tagebuch: renderTagebuch, essen: renderEssen, rezepte: renderRezepte };
 function route() {
   clearTimers();
   closeSheet();
@@ -88,9 +89,11 @@ function route() {
   if (!db.activeProfile()) { $('#tabbar').hidden = true; return renderWelcome(); }
   let name = (location.hash.replace('#/', '') || 'home').split('?')[0];
   const cycleOn = !!db.setting('diary'), mealsOn = mealsEnabled();
-  if ((name === 'tagebuch' && !cycleOn) || (name === 'essen' && !mealsOn)) { name = 'home'; history.replaceState(null, '', '#/home'); }
+  if ((name === 'tagebuch' && !cycleOn) || (name === 'essen' && !mealsOn) || (name === 'rezepte' && !recipesEnabled())) { name = 'home'; history.replaceState(null, '', '#/home'); }
   $('#tabbar a[data-tab="tagebuch"]').hidden = !cycleOn;
   $('#tabbar a[data-tab="essen"]').hidden = !mealsOn;
+  $('#tabbar a[data-tab="rezepte"]').hidden = !recipesEnabled();
+  $('#tabbar').classList.toggle('many', $$('#tabbar a').filter(a => !a.hidden).length > 6);
   const fn = routes[name] || renderHome;
   $('#tabbar').hidden = name === 'training';
   applyTabOrder();
@@ -193,6 +196,7 @@ function profileSheet() {
     <div class="section"><p class="eyebrow">Zusatzfunktionen</p>
       <div class="stack"><button class="toggle-row" id="tdiary" aria-pressed="${!!db.setting('diary')}"><span><b>Zyklus</b><span class="small muted" style="display:block">Periode, fruchtbare Tage und Zyklus-Beschwerden</span></span><span class="switch ${db.setting('diary') ? 'on' : ''}"></span></button>
       <button class="toggle-row" id="tmeals" aria-pressed="${mealsEnabled()}"><span><b>Essen</b><span class="small muted" style="display:block">Mahlzeiten und Beschwerden nach dem Essen</span></span><span class="switch ${mealsEnabled() ? 'on' : ''}"></span></button>
+      <button class="toggle-row" id="trecipes" aria-pressed="${recipesEnabled()}"><span><b>Rezepte</b><span class="small muted" style="display:block">Eure Rezeptsammlung – gemeinsam mit der verbundenen Person</span></span><span class="switch ${recipesEnabled() ? 'on' : ''}"></span></button>
       <button class="toggle-row" id="tcheck" aria-pressed="${checkEnabled()}"><span><b>Tagesform</b><span class="small muted" style="display:block">Schlaf, Energie und Stimmung – kurzer Check auf Home</span></span><span class="switch ${checkEnabled() ? 'on' : ''}"></span></button>
       <button class="toggle-row" id="homeOrderBtn"><span><b>Home anpassen</b><span class="small muted" style="display:block">Bereiche auf dem Startbildschirm sortieren und ausblenden</span></span><span class="muted">›</span></button>
       <button class="toggle-row" id="tabOrderBtn"><span><b>Leiste unten anordnen</b><span class="small muted" style="display:block">Reihenfolge der Reiter selbst festlegen</span></span><span class="muted">›</span></button></div>
@@ -211,6 +215,7 @@ function profileSheet() {
     });
     $('#tdiary', body).onclick = () => { const meals = mealsEnabled(); const on = !db.setting('diary'); db.setSetting('diary', on); db.setSetting('meals', meals); closeSheet(); toast(on ? 'Zyklus aktiviert – neuer Reiter unten' : 'Zyklus ausgeblendet (Daten bleiben erhalten)'); route(); };
     $('#tabOrderBtn', body).onclick = tabOrderSheet;
+    $('#trecipes', body).onclick = () => { const on = !recipesEnabled(); db.setSetting('recipes', on); closeSheet(); toast(on ? 'Rezepte aktiviert – neuer Reiter unten' : 'Rezepte ausgeblendet (Rezepte bleiben erhalten)'); route(); };
     $('#homeOrderBtn', body).onclick = homeOrderSheet;
     $('#tcheck', body).onclick =() => { const on = !checkEnabled(); db.setSetting('check', on); closeSheet(); toast(on ? 'Tagesform aktiviert' : 'Tagesform ausgeblendet'); route(); };
     $('#tmeals', body).onclick = () => { const on = !mealsEnabled(); db.setSetting('meals', on); closeSheet(); toast(on ? 'Essen aktiviert – neuer Reiter unten' : 'Essen ausgeblendet (Daten bleiben erhalten)'); route(); };
@@ -1821,8 +1826,292 @@ function diaryDaySheet(k) {
     $('#dnext', body).onclick = () => { if (!atEnd) { persist(); diaryDaySheet(addDays(k, 1)); } };
   });
 }
+// ---------- Rezepte (eigener Reiter, gemeinsam mit der verbundenen Person) ----------
+const recipesEnabled = () => db.setting('recipes') !== false;
+let recipes = null, recipeQuery = '', recipeFilter = 'alle', recipeErr = null, recipeLoading = null;
+const RECIPE_ERR = {
+  setup: 'Rezepte sind in Supabase noch nicht eingerichtet. Führe einmal setup-rezepte.sql im SQL Editor aus.',
+  setup_fn: 'Der Link-Import ist noch nicht eingerichtet: In Supabase fehlt die Edge Function „rezept-import“.',
+  offline: 'Keine Verbindung. Bitte mit Internet erneut versuchen.',
+  local: 'Der Link-Import funktioniert nur mit Login (Cloud-Modus).',
+  unreachable: 'Die Seite konnte nicht geladen werden. Stimmt der Link?',
+  not_html: 'Unter dem Link liegt keine Webseite.',
+  too_large: 'Die Seite ist zu groß zum Auslesen.',
+  invalid_url: 'Das ist kein gültiger Link.',
+};
+const recipeErrText = e => RECIPE_ERR[e?.message] || 'Das hat nicht geklappt. Bitte erneut versuchen.';
+const allRecipes = () => (recipes ||= db.cachedRecipes());
+const myId = () => db.currentUser()?.id || 'local';
+const RICON = {
+  book: '<svg class="ico" viewBox="0 0 24 24"><path d="M5 4.5h10a3 3 0 0 1 3 3V20H8a3 3 0 0 1-3-3z"/><path d="M5 17a3 3 0 0 1 3-3h10M9 8h5"/></svg>',
+  pdf: '<svg class="ico" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M8.5 13h1.5a1.25 1.25 0 0 1 0 2.5H8.5V18m0-5v0M13 13v5h1a2.5 2.5 0 0 0 0-5zM18 13h-2v5m0-2.5h1.6" style="stroke-width:1.4"/></svg>',
+  link: '<svg class="ico" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>',
+  star: '<svg class="ico" viewBox="0 0 24 24"><path d="M12 3.8l2.5 5.2 5.7.8-4.1 4 1 5.6-5.1-2.7-5.1 2.7 1-5.6-4.1-4 5.7-.8z"/></svg>',
+  share: '<svg class="ico" viewBox="0 0 24 24"><path d="M12 15V4M8 8l4-4 4 4M6 12v7a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-7"/></svg>',
+};
+
+async function loadRecipes(force = false) {
+  if (recipeLoading) return recipeLoading;
+  if (!force && recipes && loadRecipes.at && Date.now() - loadRecipes.at < 30000) return recipes;
+  recipeLoading = db.fetchRecipes().then(list => { recipes = list; recipeErr = null; loadRecipes.at = Date.now(); return list; })
+    .catch(e => { recipeErr = e.message; return allRecipes(); })
+    .finally(() => { recipeLoading = null; });
+  return recipeLoading;
+}
+
+const recipeText = r => [r.title, r.subtitle, r.category, r.intro, ...(r.groups || []).flatMap(g => [g.name, ...g.items]), ...(r.tags || [])].join(' ').toLowerCase();
+const mainCat = r => (r.category || '').split('·')[0].trim();
+
+function renderRezepte() {
+  const list = allRecipes();
+  const q = recipeQuery.trim().toLowerCase();
+  const cats = [...new Set(list.map(mainCat).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'de'));
+  if (recipeFilter !== 'alle' && recipeFilter !== 'fav' && !cats.includes(recipeFilter)) recipeFilter = 'alle';
+  const shown = list.filter(r => (recipeFilter === 'alle' || (recipeFilter === 'fav' ? r.fav : mainCat(r) === recipeFilter)) && (!q || q.split(/\s+/).every(w => recipeText(r).includes(w))))
+    .sort((a, b) => (b.fav - a.fav) || (a.title || '').localeCompare(b.title || '', 'de'));
+  const partner = isPaired() ? partnerState().data?.name : null;
+  view.innerHTML = `${topBar('Rezepte', `${list.length} ${list.length === 1 ? 'Rezept' : 'Rezepte'}${partner ? ` · gemeinsam mit ${esc(partner)}` : ''}`)}
+    ${recipeErr && RECIPE_ERR[recipeErr] && recipeErr !== 'offline' ? `<div class="info-box" style="margin-bottom:12px">${esc(RECIPE_ERR[recipeErr])}</div>` : ''}
+    <div class="row" style="gap:8px;margin-bottom:10px">
+      <input id="rq" class="input" style="flex:1;min-width:0" type="search" placeholder="Rezept oder Zutat suchen" value="${esc(recipeQuery)}" autocomplete="off">
+      <button class="btn btn-lime" id="radd" style="height:48px;padding:0 16px">${ICON.plus} Neu</button>
+    </div>
+    ${list.length ? `<div class="chip-row" id="rcats">${[['alle', 'Alle'], ['fav', '★ Favoriten'], ...cats.map(c => [c, c])].map(([k, l]) => `<button class="chip ${recipeFilter === k ? 'on' : ''}" data-rc="${esc(k)}">${esc(l)}</button>`).join('')}</div>` : ''}
+    <div class="stack" id="rlist">${shown.map(recipeCardHtml).join('') || (list.length
+      ? '<p class="muted small" style="text-align:center;padding:24px 0">Nichts gefunden.</p>'
+      : `<div class="empty"><div class="r-empty-ic">${RICON.book}</div><h2 class="h-display h-lg">Eure Rezeptsammlung</h2><p class="muted">Füge Links von Rezeptseiten ein – die App macht daraus ein Rezept im einheitlichen Layout. Eigene PDFs kannst du direkt hochladen.</p><button class="btn btn-lime" id="radd2">${ICON.plus} Erstes Rezept hinzufügen</button></div>`)}</div>`;
+  bindTop();
+  const rq = $('#rq');
+  rq.oninput = () => { recipeQuery = rq.value; const pos = rq.selectionStart; renderRezepte(); const n = $('#rq'); n.focus(); n.setSelectionRange(pos, pos); };
+  $$('[data-rc]').forEach(b => b.onclick = () => { recipeFilter = b.dataset.rc; renderRezepte(); });
+  $('#radd').onclick = addRecipeSheet; $('#radd2')?.addEventListener('click', addRecipeSheet);
+  $$('[data-rid]').forEach(b => b.onclick = () => recipeSheet(b.dataset.rid));
+  $$('[data-rimg]').forEach(async el => { try { const u = await db.recipeFileUrl(el.dataset.rimg); if (u) el.style.backgroundImage = `url("${u}")`; } catch { /* Platzhalter bleibt */ } });
+  if (!loadRecipes.at && !recipeLoading) loadRecipes().then(() => { if (route.last === 'rezepte' && !document.activeElement?.matches('#rq')) renderRezepte(); });
+}
+
+function recipeCardHtml(r) {
+  const meta = [mainCat(r), r.kind === 'pdf' ? 'PDF' : r.total, r.owner && r.owner !== myId() && r.by ? `von ${r.by}` : ''].filter(Boolean).join(' · ');
+  return `<button class="card r-card" data-rid="${esc(r.id)}">
+    <span class="r-thumb ${r.image ? '' : 'none'}" ${r.image ? `data-rimg="${esc(r.image)}"` : ''}>${r.image ? '' : (r.kind === 'pdf' ? RICON.pdf : RICON.book)}</span>
+    <span class="r-txt"><b>${esc(r.title || 'Ohne Titel')}</b>${r.subtitle ? `<span class="small muted ellipsis" style="display:block">${esc(r.subtitle)}</span>` : ''}<span class="small muted" style="display:block">${esc(meta)}${r.incomplete ? ' · <span class="lime">ergänzen</span>' : ''}</span></span>
+    ${r.fav ? '<span class="r-fav on">★</span>' : ''}
+  </button>`;
+}
+
+function upsertLocal(r) { recipes = [...allRecipes().filter(x => x.id !== r.id), r]; }
+
+// Detailansicht im einheitlichen Layout
+async function recipeSheet(id) {
+  const r = allRecipes().find(x => x.id === id); if (!r) return;
+  const facts = [['Portionen', r.servings], ['Vorbereitung', r.prep], ['Kochzeit', r.cook], ['Gesamt', r.total]].filter(f => f[1]);
+  const src = r.source?.url;
+  openSheet(`<div class="sheet-grip"></div>
+    <div class="row between" style="margin-bottom:8px">
+      <button class="icon-btn r-favbtn ${r.fav ? 'on' : ''}" id="rfav" aria-label="Favorit" aria-pressed="${!!r.fav}">${RICON.star}</button>
+      <div class="row" style="gap:8px">
+        ${r.kind === 'recipe' ? `<button class="icon-btn" id="rpdf" aria-label="Als PDF teilen oder speichern">${RICON.share}</button>` : ''}
+        <button class="icon-btn" id="redit" aria-label="Bearbeiten">${ICON.edit}</button>
+        <button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button>
+      </div>
+    </div>
+    <div class="recipe">
+      ${r.category ? `<p class="r-cat">${esc(r.category)}</p>` : ''}
+      <h2 class="r-title">${esc(r.title || 'Ohne Titel')}${r.subtitle ? `<br>${esc(r.subtitle)}` : ''}</h2>
+      ${r.intro ? `<p class="r-intro">${esc(r.intro)}</p>` : ''}
+      ${r.image ? '<div class="r-img" id="rimg"></div>' : ''}
+      ${r.kind === 'pdf' ? `<div class="r-pdfbox">${RICON.pdf}<div><b>PDF-Rezept</b><span class="small muted" style="display:block">${r.by ? `hochgeladen von ${esc(r.by)}` : 'eigene Datei'}${r.createdAt ? ` · ${fmtDate(r.createdAt)}` : ''}</span></div></div>
+        <div class="row" style="gap:10px;margin-top:12px"><button class="btn btn-lime" id="ropen" style="flex:1">PDF öffnen</button><button class="btn btn-ghost" id="rshare" style="flex:1">Teilen / Speichern</button></div>` : ''}
+      ${facts.length ? `<div class="r-facts" style="--n:${facts.length}">${facts.map(([k, v]) => `<div><b>${k}</b><span>${esc(v)}</span></div>`).join('')}</div>` : ''}
+      ${(r.groups || []).length ? `<h3 class="r-h">Zutaten</h3><div class="r-ingr">${r.groups.map(g => `<div class="r-group">${g.name ? `<b>${esc(g.name)}</b>` : ''}${g.items.map(i => `<span>${esc(i)}</span>`).join('')}</div>`).join('')}</div>` : ''}
+      ${(r.steps || []).length ? `<h3 class="r-h">Zubereitung</h3><ol class="r-steps">${r.steps.map((s, i) => `<li><span class="r-no">${String(i + 1).padStart(2, '0')}</span><p>${s.title ? `<b>${esc(/[.!?:]$/.test(s.title) ? s.title : `${s.title}.`)}</b> ` : ''}${esc(s.text)}</p></li>`).join('')}</ol>` : ''}
+      ${r.tip ? `<div class="r-tip"><b>Kleiner Tipp</b> · ${esc(r.tip)}</div>` : ''}
+      ${r.kind === 'recipe' && !(r.groups || []).length && !(r.steps || []).length ? `<div class="info-box">Zu diesem Rezept sind noch keine Zutaten und Schritte hinterlegt.${src ? ' Auf der Seite wurden keine Rezeptdaten gefunden.' : ''} Tippe auf ${ICON.edit} zum Ergänzen.</div>` : ''}
+      ${r.note ? `<p class="r-note">${esc(r.note)}</p>` : ''}
+      ${src ? `<a class="small lime link-btn" href="${esc(src)}" target="_blank" rel="noopener noreferrer" style="display:inline-flex;gap:6px;margin-top:8px">${RICON.link} Originalseite öffnen</a>` : ''}
+    </div>
+    <button class="btn btn-block btn-danger section" id="rdel" style="background:transparent">Rezept löschen</button>`, body => {
+    if (r.image) db.recipeFileUrl(r.image).then(u => { const el = $('#rimg', body); if (el && u) el.style.backgroundImage = `url("${u}")`; }).catch(() => {});
+    $('#rfav', body).onclick = async e => {
+      const btn = e.currentTarget; const upd = { ...r, fav: !r.fav };
+      btn.classList.toggle('on', upd.fav);
+      try { upsertLocal(await db.saveRecipe(upd)); Object.assign(r, upd); if (route.last === 'rezepte') renderRezepte(); }
+      catch (err) { btn.classList.toggle('on', r.fav); toast(recipeErrText(err)); }
+    };
+    $('#redit', body).onclick = () => recipeEditor(r);
+    $('#rpdf', body)?.addEventListener('click', async e => {
+      const btn = e.currentTarget; btn.disabled = true; toast('PDF wird erstellt …');
+      try { const img = r.image ? await db.recipeFileData(r.image).catch(() => null) : null; await saveBlob(await buildRecipePdf(r, img), pdfFileName(r)); }
+      catch { toast('PDF konnte nicht erstellt werden'); }
+      btn.disabled = false;
+    });
+    $('#ropen', body)?.addEventListener('click', async () => {
+      const w = window.open('', '_blank');
+      try { const u = await db.recipeFileUrl(r.pdf); if (w) w.location.href = u; else location.href = u; }
+      catch (err) { w?.close(); toast(recipeErrText(err)); }
+    });
+    $('#rshare', body)?.addEventListener('click', async () => {
+      try { const d = await db.recipeFileData(r.pdf); const blob = await (await fetch(d)).blob(); await saveBlob(new Blob([blob], { type: 'application/pdf' }), pdfFileName(r)); }
+      catch (err) { toast(recipeErrText(err)); }
+    });
+    $('#rdel', body).onclick = async () => {
+      if (!confirm(`„${r.title || 'Rezept'}“ wirklich löschen?${isPaired() ? ' Es verschwindet auch bei der verbundenen Person.' : ''}`)) return;
+      try { await db.deleteRecipe(r); recipes = allRecipes().filter(x => x.id !== r.id); closeSheet(); toast('Rezept gelöscht'); if (route.last === 'rezepte') renderRezepte(); }
+      catch (err) { toast(recipeErrText(err)); }
+    };
+  });
+}
+
+function addRecipeSheet() {
+  openSheet(`<div class="sheet-grip"></div>
+    <h2 class="h-display h-lg" style="margin-bottom:6px">Rezept hinzufügen</h2>
+    <p class="small muted" style="margin:0 0 14px">Link einfügen – die App liest die Rezeptseite aus und bringt alles ins einheitliche Layout. Mehrere Links auf einmal gehen auch, z. B. direkt aus der WhatsApp-Gruppe kopiert.</p>
+    <textarea id="rlinks" class="input textarea" rows="3" placeholder="https://…" autocomplete="off"></textarea>
+    <div class="err" id="rlerr"></div>
+    <button class="btn btn-lime btn-block" id="rimport" style="margin-top:8px">${RICON.link} Link übernehmen</button>
+    <div class="r-or"><span>oder</span></div>
+    <div class="qa-grid2">
+      <label class="r-opt">${RICON.pdf}<b>PDF hochladen</b><span class="small muted">eigene Rezept-Datei</span><input type="file" id="rpdfin" accept="application/pdf,.pdf" hidden></label>
+      <button class="r-opt" id="rself">${ICON.edit}<b>Selbst eintragen</b><span class="small muted">Zutaten und Schritte</span></button>
+    </div>`, body => {
+    const ta = $('#rlinks', body), err = $('#rlerr', body);
+    ta.oninput = () => err.textContent = '';
+    $('#rself', body).onclick = () => recipeEditor({ ...newRecipe(), id: db.uid() });
+    $('#rpdfin', body).onchange = e => { const f = e.target.files[0]; if (f) pdfUploadSheet(f); };
+    $('#rimport', body).onclick = async e => {
+      const btn = e.currentTarget;
+      const urls = [...new Set((ta.value.match(/https?:\/\/[^\s<>"'„“]+/g) || []).map(u => u.replace(/[).,;!?]+$/, '')))];
+      if (!urls.length) { err.textContent = 'Füge mindestens einen Link ein, der mit https:// beginnt.'; return; }
+      const known = new Set(allRecipes().map(r => r.source?.url).filter(Boolean));
+      const todo = urls.filter(u => !known.has(u));
+      if (!todo.length) { err.textContent = urls.length === 1 ? 'Dieses Rezept ist schon in eurer Sammlung.' : 'Alle Links sind schon in eurer Sammlung.'; return; }
+      btn.disabled = true;
+      if (todo.length === 1) {
+        btn.textContent = 'Rezept wird gelesen …';
+        try { const draft = parseImport(await db.importRecipeUrl(todo[0])); recipeEditor({ ...draft, id: db.uid(), isNew: true }); }
+        catch (ex) { err.textContent = recipeErrText(ex); btn.disabled = false; btn.innerHTML = `${RICON.link} Link übernehmen`; }
+        return;
+      }
+      // Mehrere Links: nacheinander übernehmen und direkt speichern
+      let ok = 0, part = 0, fail = 0;
+      for (const [i, u] of todo.entries()) {
+        btn.textContent = `Rezept ${i + 1} von ${todo.length} …`;
+        try {
+          const draft = parseImport(await db.importRecipeUrl(u));
+          const saved = await persistRecipe({ ...draft, id: db.uid(), incomplete: !draft.found || !draft.steps.length });
+          upsertLocal(saved); draft.found && draft.steps.length ? ok++ : part++;
+        } catch (ex) {
+          if (['setup', 'setup_fn', 'offline', 'local'].includes(ex.message)) { err.textContent = recipeErrText(ex); break; }
+          fail++;
+        }
+      }
+      btn.disabled = false; btn.innerHTML = `${RICON.link} Link übernehmen`;
+      if (ok + part) {
+        closeSheet(); if (route.last === 'rezepte') renderRezepte(); else go('rezepte');
+        toast(`${ok + part} Rezepte übernommen${part ? `, ${part} zum Ergänzen` : ''}${fail ? `, ${fail} Links ging nicht` : ''}`);
+      } else if (!err.textContent) err.textContent = 'Keiner der Links konnte gelesen werden.';
+    };
+  });
+}
+
+function pdfUploadSheet(file) {
+  if (file.size > 15 * 1024 * 1024) { toast('Die Datei ist größer als 15 MB'); return; }
+  const guess = file.name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const title = guess.charAt(0).toUpperCase() + guess.slice(1);
+  openSheet(`<div class="sheet-grip"></div>
+    <h2 class="h-display h-lg" style="margin-bottom:14px">PDF hochladen</h2>
+    <div class="r-pdfbox" style="margin-bottom:14px">${RICON.pdf}<div><b class="ellipsis" style="display:block">${esc(file.name)}</b><span class="small muted">${(file.size / 1024 / 1024).toLocaleString('de-DE', { maximumFractionDigits: 1 })} MB</span></div></div>
+    <div class="field"><label for="ptitle">Titel</label><input id="ptitle" class="input" value="${esc(title)}" maxlength="120"></div>
+    <div class="field"><label for="pcat">Kategorie (optional)</label><input id="pcat" class="input" placeholder="z. B. Hausmannskost · Niederländisch" maxlength="80" list="rcatlist">${catDatalist()}</div>
+    <div class="err" id="perr2"></div>
+    <button class="btn btn-lime btn-block" id="psave">Hochladen</button>`, body => {
+    $('#psave', body).onclick = async e => {
+      const t = $('#ptitle', body).value.trim();
+      if (!t) { $('#perr2', body).textContent = 'Gib einen Titel ein.'; return; }
+      const btn = e.currentTarget; btn.disabled = true; btn.textContent = 'Wird hochgeladen …';
+      try {
+        const id = db.uid();
+        const path = await db.uploadRecipeFile(null, `${id}.pdf`, new Blob([file], { type: 'application/pdf' }));
+        const saved = await db.saveRecipe({ id, kind: 'pdf', title: t, category: $('#pcat', body).value.trim(), pdf: path, fav: false, by: db.activeProfile()?.name, createdAt: new Date().toISOString() });
+        upsertLocal(saved); closeSheet(); toast('PDF gespeichert');
+        if (route.last === 'rezepte') renderRezepte(); else go('rezepte');
+      } catch (err) { $('#perr2', body).textContent = recipeErrText(err); btn.disabled = false; btn.textContent = 'Hochladen'; }
+    };
+  });
+}
+
+function catDatalist() {
+  const cats = [...new Set(allRecipes().map(r => r.category).filter(Boolean))];
+  return `<datalist id="rcatlist">${cats.map(c => `<option value="${esc(c)}">`).join('')}</datalist>`;
+}
+
+// Bild hochladen (aus Import oder Fotoauswahl) und Rezept speichern
+async function persistRecipe(r, prev = null) {
+  const out = { ...r };
+  delete out.isNew; delete out.found;
+  out.by ||= db.activeProfile()?.name; out.createdAt ||= new Date().toISOString();
+  if (out.image && String(out.image).startsWith('data:') && db.cloudEnabled) {
+    const blob = await shrinkRecipeImage(out.image).catch(() => null);
+    out.image = blob ? await db.uploadRecipeFile(out.owner, `${out.id}-${Date.now().toString(36)}.jpg`, blob) : null;
+  } else if (out.image && String(out.image).startsWith('data:')) {
+    const blob = await shrinkRecipeImage(out.image, 900).catch(() => null);
+    out.image = blob ? await new Promise(ok => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.readAsDataURL(blob); }) : null;
+  }
+  if (prev?.image && prev.image !== out.image) db.removeRecipeFile(prev.image);
+  return db.saveRecipe(out);
+}
+
+function recipeEditor(r) {
+  const prev = allRecipes().find(x => x.id === r.id) || null;
+  const d = { ...r };
+  const pdf = d.kind === 'pdf';
+  openSheet(`<div class="sheet-grip"></div>
+    <div class="row between" style="margin-bottom:12px"><h2 class="h-display h-lg" style="margin:0">${prev ? 'Rezept bearbeiten' : 'Neues Rezept'}</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    ${d.isNew && d.found === false ? '<div class="info-box" style="margin-bottom:12px">Auf der Seite wurden keine strukturierten Rezeptdaten gefunden. Titel und Link sind übernommen – Zutaten und Schritte kannst du ergänzen oder später nachtragen.</div>' : ''}
+    ${d.isNew && d.found ? '<p class="small muted" style="margin:-4px 0 12px">Übernommen – bitte kurz prüfen und speichern.</p>' : ''}
+    <div class="field"><label for="et">Titel</label><input id="et" class="input" value="${esc(d.title)}" maxlength="120"></div>
+    ${pdf ? '' : `<div class="field"><label for="es">Untertitel (optional)</label><input id="es" class="input" value="${esc(d.subtitle)}" placeholder="z. B. mit Süßkartoffeln & Zwiebel-Jus" maxlength="120"></div>`}
+    <div class="field"><label for="ec">Kategorie (optional)</label><input id="ec" class="input" value="${esc(d.category)}" placeholder="z. B. Hausmannskost · Niederländisch" maxlength="80" list="rcatlist">${catDatalist()}</div>
+    ${pdf ? '' : `
+    <div class="field"><label for="ei">Kurzbeschreibung</label><textarea id="ei" class="input textarea" rows="3">${esc(d.intro)}</textarea></div>
+    <div class="field"><label>Bild</label>
+      <div class="r-edimg" id="eimg">${d.image ? '' : `<span class="muted small">Kein Bild</span>`}</div>
+      <div class="row" style="gap:8px;margin-top:8px"><label class="btn btn-sm btn-ghost">Foto wählen<input type="file" id="eimgin" accept="image/*" hidden></label>${d.image ? '<button class="btn btn-sm btn-ghost" id="eimgdel">Entfernen</button>' : ''}</div></div>
+    <div class="r-edfacts">
+      <div class="field"><label for="ey">Portionen</label><input id="ey" class="input" value="${esc(d.servings)}" placeholder="3–4"></div>
+      <div class="field"><label for="ep">Vorbereitung</label><input id="ep" class="input" value="${esc(d.prep)}" placeholder="25 Min."></div>
+      <div class="field"><label for="ek">Kochzeit</label><input id="ek" class="input" value="${esc(d.cook)}" placeholder="45 Min."></div>
+      <div class="field"><label for="eg">Gesamt</label><input id="eg" class="input" value="${esc(d.total)}" placeholder="ca. 70 Min."></div>
+    </div>
+    <div class="field"><label for="ez">Zutaten</label><textarea id="ez" class="input textarea" rows="8" placeholder="Für den Stampf:&#10;500 g Kartoffeln&#10;400 g Süßkartoffeln&#10;&#10;Für die Soße:&#10;2 Zwiebeln">${esc(groupsToText(d.groups))}</textarea><span class="tiny-hint">Eine Zutat pro Zeile. Zeilen mit Doppelpunkt am Ende werden zu Überschriften („Für die Soße:“).</span></div>
+    <div class="field"><label for="ez2">Zubereitung</label><textarea id="ez2" class="input textarea" rows="8" placeholder="Zwiebeln karamellisieren: Öl erhitzen und die Zwiebeln 15 Minuten braten.">${esc(stepsToText(d.steps))}</textarea><span class="tiny-hint">Ein Schritt pro Zeile. Optional mit kurzem Titel vor einem Doppelpunkt – er wird fett gedruckt.</span></div>
+    <div class="field"><label for="etip">Kleiner Tipp (optional)</label><textarea id="etip" class="input textarea" rows="2">${esc(d.tip)}</textarea></div>
+    <div class="field"><label for="en">Hinweis / Quelle (optional)</label><textarea id="en" class="input textarea" rows="2">${esc(d.note)}</textarea></div>`}
+    <div class="err" id="eerr"></div>
+    <button class="btn btn-lime btn-block" id="esave">Speichern</button>`, body => {
+    const showImg = async () => { const el = $('#eimg', body); if (!el) return; if (!d.image) { el.style.backgroundImage = ''; el.innerHTML = '<span class="muted small">Kein Bild</span>'; return; } el.innerHTML = ''; try { el.style.backgroundImage = `url("${await db.recipeFileUrl(d.image)}")`; } catch { /* kein Vorschaubild */ } };
+    showImg();
+    $('#eimgin', body)?.addEventListener('change', e => { const f = e.target.files[0]; if (!f) return; const fr = new FileReader(); fr.onload = () => { d.image = fr.result; showImg(); }; fr.readAsDataURL(f); });
+    $('#eimgdel', body)?.addEventListener('click', e => { d.image = null; e.currentTarget.remove(); showImg(); });
+    $('#esave', body).onclick = async e => {
+      const val = id => $(id, body)?.value.trim() ?? '';
+      d.title = val('#et'); d.category = val('#ec');
+      if (!d.title) { $('#eerr', body).textContent = 'Gib einen Titel ein.'; $('#et', body).focus(); return; }
+      if (!pdf) Object.assign(d, { subtitle: val('#es'), intro: val('#ei'), servings: val('#ey'), prep: val('#ep'), cook: val('#ek'), total: val('#eg'), groups: textToGroups($('#ez', body).value), steps: textToSteps($('#ez2', body).value), tip: val('#etip'), note: val('#en') });
+      if (d.groups?.length && d.steps?.length) delete d.incomplete;
+      const btn = e.currentTarget; btn.disabled = true; btn.textContent = 'Wird gespeichert …';
+      try {
+        const saved = await persistRecipe(d, prev);
+        upsertLocal(saved); toast('Rezept gespeichert');
+        if (route.last !== 'rezepte') { route.after = () => recipeSheet(saved.id); go('rezepte'); }
+        else { renderRezepte(); recipeSheet(saved.id); }
+      } catch (err) { $('#eerr', body).textContent = recipeErrText(err); btn.disabled = false; btn.textContent = 'Speichern'; }
+    };
+  });
+}
+
 // ---------- Reihenfolge der Leiste unten (pro Profil, wird mit dem Konto abgeglichen) ----------
-const DEFAULT_TABS = ['home', 'uebungen', 'plan', 'fortschritt', 'tagebuch', 'essen'];
+const DEFAULT_TABS = ['home', 'uebungen', 'plan', 'fortschritt', 'tagebuch', 'essen', 'rezepte'];
 function tabOrder() {
   const saved = (db.setting('tabOrder') || []).filter(t => DEFAULT_TABS.includes(t));
   return [...saved, ...DEFAULT_TABS.filter(t => !saved.includes(t))];
