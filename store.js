@@ -416,6 +416,7 @@ export async function importRecipeUrl(url) {
     let body = null; try { body = await res.error.context?.json(); } catch { /* keine Details */ }
     if (st === 404 && !body?.error) throw new Error('setup_fn');
     if (body?.error) throw Object.assign(new Error(body.error), { detail: body.detail || '' });
+    if (st === 503 || st === 504 || st === 546) throw Object.assign(new Error('fn_down'), { detail: `fn_${st}` });
     if (st === 401 || st === 403) throw Object.assign(new Error('auth'), { detail: `http_${st}` });
     throw Object.assign(new Error(navigator.onLine ? (res.error.name === 'FunctionsFetchError' ? 'setup_fn' : 'unreachable') : 'offline'), { detail: st ? `fn_${st}` : res.error.name || '' });
   }

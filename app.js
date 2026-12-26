@@ -1831,7 +1831,8 @@ const recipesEnabled = () => db.setting('recipes') !== false;
 let recipes = null, recipeQuery = '', recipeFilter = 'alle', recipeErr = null, recipeLoading = null;
 const RECIPE_ERR = {
   setup: 'Rezepte sind in Supabase noch nicht eingerichtet. Führe einmal setup-rezepte.sql im SQL Editor aus.',
-  setup_fn: 'Der Link-Import ist noch nicht eingerichtet: In Supabase fehlt die Edge Function „rezept-import“.',
+  setup_fn: 'Die Import-Funktion „rezept-import“ ist in Supabase nicht erreichbar – fehlt sie, ist ihr Code leer oder läuft sie in einen Fehler?',
+  fn_down: 'Die Import-Funktion in Supabase antwortet nicht. Meist ist ihr Code leer oder unvollständig – Inhalt von supabase-rezept-import.ts einfügen und neu bereitstellen.',
   offline: 'Keine Verbindung. Bitte mit Internet erneut versuchen.',
   local: 'Der Link-Import funktioniert nur mit Login (Cloud-Modus).',
   unreachable: 'Die Seite konnte nicht geladen werden. Stimmt der Link?',
