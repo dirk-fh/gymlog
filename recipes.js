@@ -40,7 +40,8 @@ function findRecipe(blocks) {
 function stepsOf(ins) {
   const out = [];
   const add = (name, text) => {
-    text = clean(text); name = clean(name);
+    // Zeilenumbrüche innerhalb eines Schritts zu Leerzeichen – im Formular steht ein Schritt pro Zeile
+    text = clean(text).replace(/\n+/g, ' '); name = clean(name).replace(/\n+/g, ' ');
     if (!text && !name) return;
     if (!text) { text = name; name = ''; }
     if (name && (name === text || text.startsWith(name) || /^(schritt|step)\s*\d+$/i.test(name))) name = '';
@@ -81,6 +82,177 @@ export function parseImport(res) {
     steps: stepsOf(r.recipeInstructions),
     note: `Quelle: ${[author, site].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(' · ')}${res.url ? ` – ${res.url}` : ''}`,
   };
+}
+
+// ---------- PDF auslesen ----------
+// Liest Text (mit Position und Schrift) und das größte Bild der ersten Seite aus einem PDF.
+// Optimiert für das eigene Rezeptlayout (Kategorie, Titel, Eckdaten, „Zutaten“ in zwei Spalten,
+// „Zubereitung“ mit 01, 02 …), versteht aber auch einfache andere Rezept-PDFs.
+const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.4.168/build/';
+async function pdfLib() {
+  const lib = await import(PDFJS + 'pdf.min.mjs');
+  lib.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.mjs';
+  return lib;
+}
+
+// Größtes Bild auf Seite 1 finden und als JPEG ausschneiden
+async function pdfImage(lib, page) {
+  const ops = await page.getOperatorList();
+  const O = lib.OPS; let ctm = [1, 0, 0, 1, 0, 0]; const stack = []; let best = null;
+  const mul = ([a, b, c, d, e, f], [A, B, C, D, E, F]) => [a * A + b * C, a * B + b * D, c * A + d * C, c * B + d * D, e * A + f * C + E, e * B + f * D + F];
+  for (let i = 0; i < ops.fnArray.length; i++) {
+    const fn = ops.fnArray[i];
+    if (fn === O.save) stack.push(ctm);
+    else if (fn === O.restore) ctm = stack.pop() || [1, 0, 0, 1, 0, 0];
+    else if (fn === O.transform) ctm = mul(ops.argsArray[i], ctm);
+    else if (fn === O.paintImageXObject || fn === O.paintJpegXObject || fn === O.paintInlineImageXObject) {
+      const w = Math.abs(ctm[0]), h = Math.abs(ctm[3]);
+      if (w * h > (best?.w * best?.h || 0)) best = { x: Math.min(ctm[4], ctm[4] + ctm[0]), y: Math.min(ctm[5], ctm[5] + ctm[3]), w, h };
+    }
+  }
+  const vp1 = page.getViewport({ scale: 1 });
+  if (!best || best.w < vp1.width * 0.25 || best.h < 60) return null;
+  const vp = page.getViewport({ scale: 2 });
+  const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
+  await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+  const [x1, y1, x2, y2] = vp.convertToViewportRectangle([best.x, best.y, best.x + best.w, best.y + best.h]);
+  const r = { x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1) };
+  const out = document.createElement('canvas'); out.width = Math.round(r.w); out.height = Math.round(r.h);
+  out.getContext('2d').drawImage(c, r.x, r.y, r.w, r.h, 0, 0, out.width, out.height);
+  return out.toDataURL('image/jpeg', 0.86);
+}
+
+export async function parsePdf(buf, onProgress = () => {}) {
+  onProgress(8, 'Lese-Werkzeug wird geladen …');
+  const lib = await pdfLib();
+  onProgress(20, 'PDF wird geöffnet …');
+  const pdf = await lib.getDocument({ data: new Uint8Array(buf) }).promise;
+  const pages = Math.min(pdf.numPages, 6);
+  // Textstücke mit Position einsammeln, zu Zeilen-Segmenten zusammenfassen
+  const segs = []; let image = null, pageW = 595;
+  for (let p = 1; p <= pages; p++) {
+    const page = await pdf.getPage(p);
+    onProgress(25 + (p - 1) / pages * 55, `Seite ${p} von ${pages} wird gelesen …`);
+    if (p === 1) { onProgress(28, 'Bild wird gesucht …'); pageW = page.getViewport({ scale: 1 }).width; image = await pdfImage(lib, page).catch(() => null); }
+    const tc = await page.getTextContent();
+    const items = tc.items.filter(it => it.str && it.str.trim()).map(it => ({ s: it.str, x: it.transform[4], y: it.transform[5], w: it.width, size: Math.abs(it.transform[3]) || it.height, font: it.fontName }));
+    // Zu Zeilen bündeln: kleine Höhenunterschiede (z. B. Nummer vs. fetter Text) gelten als gleiche Zeile
+    items.sort((a, b) => b.y - a.y);
+    let lineY = null;
+    items.forEach(it => { if (lineY === null || lineY - it.y > 2.5) lineY = it.y; it.line = lineY; });
+    items.sort((a, b) => b.line - a.line || a.x - b.x);
+    items.forEach(it => { it.y = it.line; });
+    for (const it of items) {
+      const last = segs[segs.length - 1];
+      if (last && last.page === p && Math.abs(last.y - it.y) < 2.5 && it.x - (last.x2) < Math.max(14, it.size * 1.6) && it.x >= last.x2 - 2) {
+        last.items.push(it); last.x2 = it.x + it.w;
+      } else segs.push({ page: p, y: it.y, x: it.x, x2: it.x + it.w, size: it.size, items: [it] });
+    }
+  }
+  onProgress(85, 'Zutaten und Schritte werden erkannt …');
+  segs.forEach(s => { s.text = s.items.map((it, i) => (i && !/\s$/.test(s.items[i - 1].s) && !/^\s/.test(it.s) && it.x - (s.items[i - 1].x + s.items[i - 1].w) > it.size * 0.18 ? ' ' : '') + it.s).join('').replace(/\s+/g, ' ').trim(); });
+  const all = segs.filter(s => s.text);
+  if (!all.length) return { draft: { ...newRecipe(), found: false }, image, noText: true };
+
+  const norm = t => t.toLowerCase().replace(/[^a-zäöüß]/g, '');
+  const findIdx = re => all.findIndex(s => re.test(norm(s.text)));
+  const iIng = findIdx(/^(zutaten|zutatenliste|ingredients|dasbrauchstdu|einkaufsliste)$/);
+  const iSteps = findIdx(/^(zubereitung|anleitung|sogehts|instructions|method|directions|zubereitungsschritte)$/);
+  const iTip = all.findIndex(s => /^(kleiner\s+)?tipp\b/i.test(s.text));
+  const iNote = all.findIndex(s => /^hinweis\s*:/i.test(s.text));
+  const ends = [iIng, iSteps, iTip, iNote].filter(i => i >= 0);
+  const until = from => Math.min(...ends.filter(i => i > from), all.length);
+  const r = { ...newRecipe(), found: iIng >= 0 || iSteps >= 0 };
+
+  // Eckdaten: Beschriftung, darunter der Wert
+  const FACTS = { portionen: 'servings', portion: 'servings', personen: 'servings', vorbereitung: 'prep', vorbereitungszeit: 'prep', kochzeit: 'cook', backzeit: 'cook', garzeit: 'cook', gesamt: 'total', gesamtzeit: 'total', arbeitszeit: 'prep' };
+  const used = new Set();
+  all.forEach((s, i) => {
+    const k = FACTS[norm(s.text)]; if (!k || r[k]) return;
+    const v = all.find((o, j) => j > i && o.page === s.page && Math.abs(o.x - s.x) < 12 && s.y - o.y > 2 && s.y - o.y < 30);
+    if (v) { r[k] = v.text; used.add(i); used.add(all.indexOf(v)); }
+    else { const m = s.text.match(/:\s*(.+)$/); if (m) { r[k] = m[1]; used.add(i); } }
+  });
+
+  // Kopf: Kategorie (kleine Großbuchstaben), Titel (größte Schrift), Beschreibung
+  const headEnd = Math.min(...[iIng, iSteps, ...[...used]].filter(i => i >= 0), all.length);
+  const head = all.slice(0, headEnd).filter((s, i) => !used.has(i) && s.page === 1);
+  const maxSize = Math.max(...head.map(s => s.size), 0);
+  const titleSegs = head.filter(s => s.size >= maxSize * 0.85);
+  const ti = head.indexOf(titleSegs[0]);
+  const cat = head.slice(0, Math.max(0, ti)).find(s => s.text === s.text.toUpperCase() && /[A-ZÄÖÜ]/.test(s.text));
+  if (cat) r.category = cat.text.toLowerCase().replace(/(^|[\s·\-/])([a-zäöü])/g, (m, a, b) => a + b.toUpperCase());
+  if (titleSegs.length) {
+    r.title = titleSegs[0].text;
+    if (titleSegs.length > 1) r.subtitle = titleSegs.slice(1).map(s => s.text).join(' ');
+  }
+  const intro = head.slice(ti + titleSegs.length).filter(s => s.size < maxSize * 0.85 && s !== cat);
+  r.intro = joinLines(intro.map(s => s.text));
+
+  // Zutaten: Spalten links/rechts getrennt lesen, Überschriften an der fetten Schrift erkennen
+  if (iIng >= 0) {
+    const part = all.slice(iIng + 1, until(iIng)).filter((s, k) => !used.has(iIng + 1 + k));
+    const fontCount = {}; part.forEach(s => s.items.forEach(it => fontCount[it.font] = (fontCount[it.font] || 0) + it.s.length));
+    const body = Object.entries(fontCount).sort((a, b) => b[1] - a[1])[0]?.[0];
+    const xs = part.map(s => s.x); const minX = Math.min(...xs);
+    const twoCols = part.some(s => s.x > minX + pageW * 0.25);
+    const mid = minX + pageW * 0.25;
+    const cols = twoCols ? [part.filter(s => s.x < mid), part.filter(s => s.x >= mid)] : [part];
+    const groups = []; let cur = null;
+    for (const col of cols) {
+      col.sort((a, b) => a.page - b.page || b.y - a.y);
+      for (const s of col) {
+        const isHead = (s.items.every(it => it.font !== body) && Object.keys(fontCount).length > 1 && !/^\d/.test(s.text)) || (/:$/.test(s.text) && !/^\d/.test(s.text));
+        if (isHead) { cur = { name: s.text.replace(/:$/, ''), items: [] }; groups.push(cur); continue; }
+        if (!cur) { cur = { name: '', items: [] }; groups.push(cur); }
+        cur.items.push(s.text.replace(/^[•\-–*]\s*/, ''));
+      }
+      cur = null;
+    }
+    r.groups = groups.filter(g => g.items.length);
+  }
+
+  // Schritte: Nummern (01, 2., Schritt 3) beginnen einen neuen Schritt; fetter Anfang = Titel
+  if (iSteps >= 0) {
+    const part = all.slice(iSteps + 1, until(iSteps));
+    const fontCount = {}; part.forEach(s => s.items.forEach(it => fontCount[it.font] = (fontCount[it.font] || 0) + it.s.length));
+    const body = Object.entries(fontCount).sort((a, b) => b[1] - a[1])[0]?.[0];
+    const steps = []; let cur = null;
+    for (const s of part) {
+      const num = s.text.match(/^(?:schritt\s*)?(\d{1,2})[.)]?(?:\s+(.*))?$/i);
+      if (num && (s.items[0].s.trim().match(/^\d{1,2}[.)]?$/) || /^\d{1,2}[.)]\s/.test(s.text) || /^schritt/i.test(s.text))) {
+        cur = { lead: [], text: [] }; steps.push(cur);
+        const rest = s.items.slice(/^\d{1,2}[.)]?$/.test(s.items[0].s.trim()) ? 1 : 0);
+        if (!rest.length && num[2]) cur.text.push(num[2]);
+        rest.forEach(it => addPiece(cur, it, body, /^\d{1,2}[.)]?\s*/));
+        continue;
+      }
+      if (!cur) { cur = { lead: [], text: [] }; steps.push(cur); }
+      s.items.forEach(it => addPiece(cur, it, body));
+    }
+    r.steps = steps.map(st => {
+      const text = joinLines(st.text); let title = joinLines(st.lead).replace(/[.:]\s*$/, '');
+      if (!title && !st.lead.length) { const m = text.match(/^([^.!?]{3,60}[.!?])\s+(.{20,})$/); if (m && m[1].split(' ').length <= 7) return { title: m[1].replace(/[.]$/, ''), text: m[2] }; }
+      return { title, text };
+    }).filter(st => st.text || st.title).map(st => st.text ? st : { title: '', text: st.title });
+  }
+  if (iTip >= 0) r.tip = joinLines(all.slice(iTip, until(iTip)).map(s => s.text)).replace(/^(kleiner\s+)?tipp\s*[·:\-–]?\s*/i, '');
+  if (iNote >= 0) r.note = joinLines(all.slice(iNote, until(iNote)).map(s => s.text));
+  return { draft: r, image };
+}
+function addPiece(cur, it, body, strip) {
+  let s = it.s; if (strip) s = s.replace(strip, '');
+  if (!s.trim()) return;
+  if (it.font !== body && !cur.text.length) cur.lead.push(s); else cur.text.push(s);
+}
+// Zeilen zu Fließtext verbinden (Silbentrennung am Zeilenende auflösen)
+function joinLines(parts) {
+  return parts.reduce((acc, p) => {
+    p = String(p).trim(); if (!p) return acc;
+    if (!acc) return p;
+    if (/[a-zäöüß]-$/.test(acc) && /^[a-zäöüß]/.test(p)) return acc.slice(0, -1) + p;
+    return /\s$/.test(acc) ? acc + p : `${acc} ${p}`;
+  }, '').replace(/\s+([,.;:!?])/g, '$1').trim();
 }
 
 // ---------- Text-Formate im Bearbeiten-Formular ----------

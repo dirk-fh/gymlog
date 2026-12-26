@@ -607,3 +607,11 @@ button.meal-home-row.now .meal-lbl { color: var(--lime); }
 .r-edimg { width: 100%; aspect-ratio: 2 / 1; border-radius: 14px; background: var(--card) center / cover no-repeat; display: grid; place-items: center; }
 .r-edfacts { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
 @media (max-width: 420px) { .r-facts[style*="--n:4"] { grid-template-columns: 1fr 1fr; } }
+
+/* Fortschrittsanzeige (Rezept-Import) */
+.r-prog { margin: 10px 0 4px; }
+.r-prog-top { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-size: 13px; color: var(--text-2); margin-bottom: 7px; }
+.r-prog-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.r-prog-pct { font-variant-numeric: tabular-nums; color: var(--text); font-weight: 600; }
+.r-prog-bar { height: 8px; border-radius: 99px; background: var(--card-2); overflow: hidden; }
+.r-prog-bar i { display: block; height: 100%; width: 0; border-radius: inherit; background: var(--lime); transition: width .25s ease; }

@@ -3,7 +3,7 @@ import { pictoSvg } from './pictograms.js';
 import { FLOW, CYCLE_COMPLAINTS, MEAL_COMPLAINTS, MEALS, normDay, hasEntry, PHASES, keyOf, parseKey, addDays, diffDays, todayKey, cycleInfo, dayStatus, analyze, rangeOf, buildXlsx, buildPdf, buildDoctorPdf, mealSuggestions, ENERGY, MOOD, trainingByPhase, checkByPhase, sleepEffect, recentChecks } from './diary.js';
 import { GOALS, LEVELS, WEEKDAYS, generatePlan, recommend, exerciseTargets, fmtKg, e1rm, exerciseById, plateau } from './coach.js';
 import * as db from './store.js';
-import { newRecipe, parseImport, groupsToText, textToGroups, stepsToText, textToSteps, shrinkImage as shrinkRecipeImage, buildRecipePdf, pdfFileName } from './recipes.js';
+import { newRecipe, parseImport, parsePdf, groupsToText, textToGroups, stepsToText, textToSteps, shrinkImage as shrinkRecipeImage, buildRecipePdf, pdfFileName } from './recipes.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
@@ -1838,8 +1838,11 @@ const RECIPE_ERR = {
   not_html: 'Unter dem Link liegt keine Webseite.',
   too_large: 'Die Seite ist zu groß zum Auslesen.',
   invalid_url: 'Das ist kein gültiger Link.',
+  blocked: 'Die Rezeptseite hat den Abruf blockiert. Bitte in ein paar Minuten erneut versuchen – oder das Rezept als PDF speichern und hochladen.',
+  not_found: 'Unter diesem Link gibt es keine Seite (mehr).',
+  auth: 'Die Anmeldung ist abgelaufen. Bitte einmal ab- und wieder anmelden.',
 };
-const recipeErrText = e => RECIPE_ERR[e?.message] || 'Das hat nicht geklappt. Bitte erneut versuchen.';
+const recipeErrText = e => (RECIPE_ERR[e?.message] || 'Das hat nicht geklappt. Bitte erneut versuchen.') + (e?.detail ? ` (Code: ${e.detail})` : '');
 const allRecipes = () => (recipes ||= db.cachedRecipes());
 const myId = () => db.currentUser()?.id || 'local';
 const RICON = {
@@ -1899,6 +1902,31 @@ function recipeCardHtml(r) {
   </button>`;
 }
 
+// Fortschrittsanzeige in Prozent für Import, PDF-Auslesen und Speichern
+const progressHtml = id => `<div class="r-prog" id="${id}" hidden role="progressbar" aria-valuemin="0" aria-valuemax="100"><div class="r-prog-top"><span class="r-prog-label"></span><b class="r-prog-pct">0 %</b></div><div class="r-prog-bar"><i></i></div></div>`;
+const sleep = ms => new Promise(ok => setTimeout(ok, ms));
+function progress(el) {
+  let cur = 0, timer = null;
+  const set = (p, label) => {
+    if (!el?.isConnected) { clearInterval(timer); return; }
+    cur = Math.max(cur, Math.min(100, p)); el.hidden = false;
+    el.querySelector('i').style.width = `${cur}%`;
+    el.querySelector('.r-prog-pct').textContent = `${Math.round(cur)} %`;
+    el.setAttribute('aria-valuenow', Math.round(cur));
+    if (label) el.querySelector('.r-prog-label').textContent = label;
+  };
+  return {
+    set: (p, label) => { clearInterval(timer); set(p, label); },
+    // Für Schritte ohne messbaren Fortschritt (Warten auf den Server): läuft langsam auf „to“ zu
+    creep(to, label, ms = 6000) {
+      clearInterval(timer); set(cur, label);
+      const from = cur, t0 = Date.now();
+      timer = setInterval(() => set(from + (to - from) * (1 - Math.exp(-(Date.now() - t0) / ms * 2.5))), 150);
+    },
+    hide() { clearInterval(timer); cur = 0; if (el) el.hidden = true; },
+  };
+}
+
 function upsertLocal(r) { recipes = [...allRecipes().filter(x => x.id !== r.id), r]; }
 
 // Detailansicht im einheitlichen Layout
@@ -1921,13 +1949,16 @@ async function recipeSheet(id) {
       ${r.intro ? `<p class="r-intro">${esc(r.intro)}</p>` : ''}
       ${r.image ? '<div class="r-img" id="rimg"></div>' : ''}
       ${r.kind === 'pdf' ? `<div class="r-pdfbox">${RICON.pdf}<div><b>PDF-Rezept</b><span class="small muted" style="display:block">${r.by ? `hochgeladen von ${esc(r.by)}` : 'eigene Datei'}${r.createdAt ? ` · ${fmtDate(r.createdAt)}` : ''}</span></div></div>
-        <div class="row" style="gap:10px;margin-top:12px"><button class="btn btn-lime" id="ropen" style="flex:1">PDF öffnen</button><button class="btn btn-ghost" id="rshare" style="flex:1">Teilen / Speichern</button></div>` : ''}
+        <button class="btn btn-lime btn-block" id="rconv" style="margin-top:12px">Als Rezept übernehmen</button><div style="margin-top:12px">${progressHtml('cprog')}</div>
+        <p class="tiny-hint" style="margin-top:6px">Liest Zutaten, Schritte und Bild aus dem PDF. Das Original bleibt erhalten.</p>
+        <div class="row" style="gap:10px;margin-top:10px"><button class="btn btn-ghost" id="ropen" style="flex:1">PDF öffnen</button><button class="btn btn-ghost" id="rshare" style="flex:1">Teilen / Speichern</button></div>` : ''}
       ${facts.length ? `<div class="r-facts" style="--n:${facts.length}">${facts.map(([k, v]) => `<div><b>${k}</b><span>${esc(v)}</span></div>`).join('')}</div>` : ''}
       ${(r.groups || []).length ? `<h3 class="r-h">Zutaten</h3><div class="r-ingr">${r.groups.map(g => `<div class="r-group">${g.name ? `<b>${esc(g.name)}</b>` : ''}${g.items.map(i => `<span>${esc(i)}</span>`).join('')}</div>`).join('')}</div>` : ''}
       ${(r.steps || []).length ? `<h3 class="r-h">Zubereitung</h3><ol class="r-steps">${r.steps.map((s, i) => `<li><span class="r-no">${String(i + 1).padStart(2, '0')}</span><p>${s.title ? `<b>${esc(/[.!?:]$/.test(s.title) ? s.title : `${s.title}.`)}</b> ` : ''}${esc(s.text)}</p></li>`).join('')}</ol>` : ''}
       ${r.tip ? `<div class="r-tip"><b>Kleiner Tipp</b> · ${esc(r.tip)}</div>` : ''}
       ${r.kind === 'recipe' && !(r.groups || []).length && !(r.steps || []).length ? `<div class="info-box">Zu diesem Rezept sind noch keine Zutaten und Schritte hinterlegt.${src ? ' Auf der Seite wurden keine Rezeptdaten gefunden.' : ''} Tippe auf ${ICON.edit} zum Ergänzen.</div>` : ''}
       ${r.note ? `<p class="r-note">${esc(r.note)}</p>` : ''}
+      ${r.kind === 'recipe' && r.pdf ? `<div class="r-pdfbox" style="margin-top:14px">${RICON.pdf}<div style="flex:1"><b>Original-PDF</b><span class="small muted" style="display:block">so wie es hochgeladen wurde</span></div><button class="btn btn-sm btn-ghost" id="ropen">Öffnen</button><button class="icon-btn" id="rshare" aria-label="Original-PDF teilen">${RICON.share}</button></div>` : ''}
       ${src ? `<a class="small lime link-btn" href="${esc(src)}" target="_blank" rel="noopener noreferrer" style="display:inline-flex;gap:6px;margin-top:8px">${RICON.link} Originalseite öffnen</a>` : ''}
     </div>
     <button class="btn btn-block btn-danger section" id="rdel" style="background:transparent">Rezept löschen</button>`, body => {
@@ -1939,6 +1970,18 @@ async function recipeSheet(id) {
       catch (err) { btn.classList.toggle('on', r.fav); toast(recipeErrText(err)); }
     };
     $('#redit', body).onclick = () => recipeEditor(r);
+    $('#rconv', body)?.addEventListener('click', async e => {
+      const btn = e.currentTarget; btn.hidden = true;
+      const pr = progress($('#cprog', body));
+      try {
+        pr.creep(15, 'PDF wird geladen …', 2000);
+        const data = await db.recipeFileData(r.pdf);
+        const buf = await (await fetch(data)).arrayBuffer();
+        const draft = await pdfToDraft(buf, '', r, pr);
+        pr.set(100, 'Fertig'); await sleep(350);
+        recipeEditor({ ...draft, id: r.id, owner: r.owner, pdf: r.pdf, fav: r.fav, by: r.by, createdAt: r.createdAt, isNew: true, converted: true });
+      } catch (err) { toast(recipeErrText(err)); pr.hide(); btn.hidden = false; }
+    });
     $('#rpdf', body)?.addEventListener('click', async e => {
       const btn = e.currentTarget; btn.disabled = true; toast('PDF wird erstellt …');
       try { const img = r.image ? await db.recipeFileData(r.image).catch(() => null) : null; await saveBlob(await buildRecipePdf(r, img), pdfFileName(r)); }
@@ -1968,6 +2011,7 @@ function addRecipeSheet() {
     <p class="small muted" style="margin:0 0 14px">Link einfügen – die App liest die Rezeptseite aus und bringt alles ins einheitliche Layout. Mehrere Links auf einmal gehen auch, z. B. direkt aus der WhatsApp-Gruppe kopiert.</p>
     <textarea id="rlinks" class="input textarea" rows="3" placeholder="https://…" autocomplete="off"></textarea>
     <div class="err" id="rlerr"></div>
+    ${progressHtml('rprog')}
     <button class="btn btn-lime btn-block" id="rimport" style="margin-top:8px">${RICON.link} Link übernehmen</button>
     <div class="r-or"><span>oder</span></div>
     <div class="qa-grid2">
@@ -1985,70 +2029,89 @@ function addRecipeSheet() {
       const known = new Set(allRecipes().map(r => r.source?.url).filter(Boolean));
       const todo = urls.filter(u => !known.has(u));
       if (!todo.length) { err.textContent = urls.length === 1 ? 'Dieses Rezept ist schon in eurer Sammlung.' : 'Alle Links sind schon in eurer Sammlung.'; return; }
-      btn.disabled = true;
+      const pr = progress($('#rprog', body));
+      btn.hidden = true; ta.disabled = true;
+      const reset = () => { pr.hide(); btn.hidden = false; ta.disabled = false; };
       if (todo.length === 1) {
-        btn.textContent = 'Rezept wird gelesen …';
-        try { const draft = parseImport(await db.importRecipeUrl(todo[0])); recipeEditor({ ...draft, id: db.uid(), isNew: true }); }
-        catch (ex) { err.textContent = recipeErrText(ex); btn.disabled = false; btn.innerHTML = `${RICON.link} Link übernehmen`; }
+        try {
+          pr.set(5, 'Verbindung wird aufgebaut …');
+          pr.creep(65, 'Rezeptseite wird geladen …', 5000);
+          const res = await db.importRecipeUrl(todo[0]);
+          pr.set(72, 'Zutaten und Schritte werden ausgelesen …'); await sleep(200);
+          const draft = parseImport(res);
+          pr.set(88, res.image ? 'Bild wird übernommen …' : 'Einheitliches Layout wird erstellt …'); await sleep(200);
+          pr.set(100, draft.found ? `Fertig – ${draft.groups.reduce((n, g) => n + g.items.length, 0)} Zutaten, ${draft.steps.length} Schritte` : 'Fertig'); await sleep(450);
+          recipeEditor({ ...draft, id: db.uid(), isNew: true });
+        } catch (ex) { err.textContent = recipeErrText(ex); reset(); }
         return;
       }
       // Mehrere Links: nacheinander übernehmen und direkt speichern
       let ok = 0, part = 0, fail = 0;
+      const n = todo.length, span = 100 / n;
       for (const [i, u] of todo.entries()) {
-        btn.textContent = `Rezept ${i + 1} von ${todo.length} …`;
+        const base = i * span, lbl = `Rezept ${i + 1} von ${n}`;
         try {
+          pr.set(base + span * 0.05, `${lbl}: Seite wird geladen …`);
+          pr.creep(base + span * 0.6, `${lbl}: Seite wird geladen …`, 5000);
           const draft = parseImport(await db.importRecipeUrl(u));
-          const saved = await persistRecipe({ ...draft, id: db.uid(), incomplete: !draft.found || !draft.steps.length });
+          pr.set(base + span * 0.65, `${lbl}: wird ausgelesen …`);
+          const saved = await persistRecipe({ ...draft, id: db.uid(), incomplete: !draft.found || !draft.steps.length }, null, (p, l) => pr.set(base + span * (0.65 + p / 100 * 0.35), `${lbl}: ${l}`));
           upsertLocal(saved); draft.found && draft.steps.length ? ok++ : part++;
         } catch (ex) {
-          if (['setup', 'setup_fn', 'offline', 'local'].includes(ex.message)) { err.textContent = recipeErrText(ex); break; }
+          if (['setup', 'setup_fn', 'offline', 'local', 'auth'].includes(ex.message)) { err.textContent = recipeErrText(ex); break; }
           fail++;
         }
+        pr.set(base + span, lbl);
       }
-      btn.disabled = false; btn.innerHTML = `${RICON.link} Link übernehmen`;
+      if (ok + part) { pr.set(100, 'Fertig'); await sleep(350); }
+      reset();
       if (ok + part) {
         closeSheet(); if (route.last === 'rezepte') renderRezepte(); else go('rezepte');
-        toast(`${ok + part} Rezepte übernommen${part ? `, ${part} zum Ergänzen` : ''}${fail ? `, ${fail} Links ging nicht` : ''}`);
+        toast(`${ok + part} Rezepte übernommen${part ? `, ${part} zum Ergänzen` : ''}${fail ? `, ${fail} ${fail === 1 ? 'Link ging' : 'Links gingen'} nicht` : ''}`);
       } else if (!err.textContent) err.textContent = 'Keiner der Links konnte gelesen werden.';
     };
   });
 }
 
-function pdfUploadSheet(file) {
+// PDF hochladen: Inhalt auslesen und als richtiges Rezept anlegen – das Original-PDF bleibt angehängt
+async function pdfUploadSheet(file) {
   if (file.size > 15 * 1024 * 1024) { toast('Die Datei ist größer als 15 MB'); return; }
-  const guess = file.name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
-  const title = guess.charAt(0).toUpperCase() + guess.slice(1);
-  openSheet(`<div class="sheet-grip"></div>
-    <h2 class="h-display h-lg" style="margin-bottom:14px">PDF hochladen</h2>
-    <div class="r-pdfbox" style="margin-bottom:14px">${RICON.pdf}<div><b class="ellipsis" style="display:block">${esc(file.name)}</b><span class="small muted">${(file.size / 1024 / 1024).toLocaleString('de-DE', { maximumFractionDigits: 1 })} MB</span></div></div>
-    <div class="field"><label for="ptitle">Titel</label><input id="ptitle" class="input" value="${esc(title)}" maxlength="120"></div>
-    <div class="field"><label for="pcat">Kategorie (optional)</label><input id="pcat" class="input" placeholder="z. B. Hausmannskost · Niederländisch" maxlength="80" list="rcatlist">${catDatalist()}</div>
-    <div class="err" id="perr2"></div>
-    <button class="btn btn-lime btn-block" id="psave">Hochladen</button>`, body => {
-    $('#psave', body).onclick = async e => {
-      const t = $('#ptitle', body).value.trim();
-      if (!t) { $('#perr2', body).textContent = 'Gib einen Titel ein.'; return; }
-      const btn = e.currentTarget; btn.disabled = true; btn.textContent = 'Wird hochgeladen …';
-      try {
-        const id = db.uid();
-        const path = await db.uploadRecipeFile(null, `${id}.pdf`, new Blob([file], { type: 'application/pdf' }));
-        const saved = await db.saveRecipe({ id, kind: 'pdf', title: t, category: $('#pcat', body).value.trim(), pdf: path, fav: false, by: db.activeProfile()?.name, createdAt: new Date().toISOString() });
-        upsertLocal(saved); closeSheet(); toast('PDF gespeichert');
-        if (route.last === 'rezepte') renderRezepte(); else go('rezepte');
-      } catch (err) { $('#perr2', body).textContent = recipeErrText(err); btn.disabled = false; btn.textContent = 'Hochladen'; }
-    };
-  });
+  openSheet(`<div class="sheet-grip"></div><div style="text-align:center;padding:24px 0 8px"><div class="r-empty-ic">${RICON.pdf}</div><b class="ellipsis" style="display:block">${esc(file.name)}</b><p class="small muted" style="margin:4px 0 18px">Zutaten, Schritte und Bild werden übernommen.</p></div>${progressHtml('pprog')}`);
+  const pr = progress($('#pprog'));
+  pr.set(2, 'PDF wird geöffnet …');
+  const draft = await pdfToDraft(await file.arrayBuffer(), file.name, {}, pr);
+  pr.set(100, draft.found ? `Fertig – ${draft.groups.reduce((n, g) => n + g.items.length, 0)} Zutaten, ${draft.steps.length} Schritte` : 'Fertig'); await sleep(450);
+  recipeEditor({ ...draft, id: db.uid(), isNew: true, pdfFile: file });
 }
 
+// Gemeinsam für Upload und „Als Rezept übernehmen“
+async function pdfToDraft(buf, name = '', base = {}, pr = null) {
+  const guess = name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  let res = null;
+  try { res = await parsePdf(buf, (p, l) => pr?.set(p, l)); } catch (e) { console.warn('PDF lesen', e); }
+  const d = { ...newRecipe(), ...(res?.draft || {}), kind: 'recipe' };
+  d.title ||= base.title || (guess.charAt(0).toUpperCase() + guess.slice(1));
+  d.category ||= base.category || '';
+  if (res?.image) d.image = res.image;
+  d.found = !!(res?.draft?.found && (d.groups.length || d.steps.length));
+  d.pdfNote = !res ? 'Das PDF konnte nicht gelesen werden.' : res.noText ? 'Das PDF enthält keinen lesbaren Text (wohl ein Scan oder Foto).' : !d.found ? 'Im PDF wurden keine Abschnitte „Zutaten“ oder „Zubereitung“ erkannt.' : '';
+  return d;
+}
 function catDatalist() {
   const cats = [...new Set(allRecipes().map(r => r.category).filter(Boolean))];
   return `<datalist id="rcatlist">${cats.map(c => `<option value="${esc(c)}">`).join('')}</datalist>`;
 }
 
 // Bild hochladen (aus Import oder Fotoauswahl) und Rezept speichern
-async function persistRecipe(r, prev = null) {
+async function persistRecipe(r, prev = null, step = () => {}) {
   const out = { ...r };
-  delete out.isNew; delete out.found;
+  delete out.isNew; delete out.found; delete out.pdfNote; delete out.converted;
+  if (out.pdfFile) {
+    step(35, 'Original-PDF wird hochgeladen …');
+    out.pdf = await db.uploadRecipeFile(out.owner, `${out.id}.pdf`, new Blob([out.pdfFile], { type: 'application/pdf' }));
+    delete out.pdfFile;
+  }
+  if (out.image && String(out.image).startsWith('data:')) step(55, 'Bild wird verkleinert und hochgeladen …');
   out.by ||= db.activeProfile()?.name; out.createdAt ||= new Date().toISOString();
   if (out.image && String(out.image).startsWith('data:') && db.cloudEnabled) {
     const blob = await shrinkRecipeImage(out.image).catch(() => null);
@@ -2058,6 +2121,7 @@ async function persistRecipe(r, prev = null) {
     out.image = blob ? await new Promise(ok => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.readAsDataURL(blob); }) : null;
   }
   if (prev?.image && prev.image !== out.image) db.removeRecipeFile(prev.image);
+  step(85, 'Rezept wird gespeichert …');
   return db.saveRecipe(out);
 }
 
@@ -2067,8 +2131,10 @@ function recipeEditor(r) {
   const pdf = d.kind === 'pdf';
   openSheet(`<div class="sheet-grip"></div>
     <div class="row between" style="margin-bottom:12px"><h2 class="h-display h-lg" style="margin:0">${prev ? 'Rezept bearbeiten' : 'Neues Rezept'}</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
-    ${d.isNew && d.found === false ? '<div class="info-box" style="margin-bottom:12px">Auf der Seite wurden keine strukturierten Rezeptdaten gefunden. Titel und Link sind übernommen – Zutaten und Schritte kannst du ergänzen oder später nachtragen.</div>' : ''}
-    ${d.isNew && d.found ? '<p class="small muted" style="margin:-4px 0 12px">Übernommen – bitte kurz prüfen und speichern.</p>' : ''}
+    ${d.pdfNote ? `<div class="info-box" style="margin-bottom:12px">${esc(d.pdfNote)} Titel und Original-PDF sind übernommen – Zutaten und Schritte kannst du hier eintragen.</div>` : ''}
+    ${d.pdfFile && d.found ? '<p class="small muted" style="margin:-4px 0 12px">Aus dem PDF übernommen – bitte kurz prüfen und speichern. Das Original-PDF wird mitgespeichert.</p>' : ''}
+    ${d.isNew && d.found === false && !d.pdfNote ? '<div class="info-box" style="margin-bottom:12px">Auf der Seite wurden keine strukturierten Rezeptdaten gefunden. Titel und Link sind übernommen – Zutaten und Schritte kannst du ergänzen oder später nachtragen.</div>' : ''}
+    ${d.isNew && d.found && !d.pdfFile ? '<p class="small muted" style="margin:-4px 0 12px">Übernommen – bitte kurz prüfen und speichern.</p>' : ''}
     <div class="field"><label for="et">Titel</label><input id="et" class="input" value="${esc(d.title)}" maxlength="120"></div>
     ${pdf ? '' : `<div class="field"><label for="es">Untertitel (optional)</label><input id="es" class="input" value="${esc(d.subtitle)}" placeholder="z. B. mit Süßkartoffeln & Zwiebel-Jus" maxlength="120"></div>`}
     <div class="field"><label for="ec">Kategorie (optional)</label><input id="ec" class="input" value="${esc(d.category)}" placeholder="z. B. Hausmannskost · Niederländisch" maxlength="80" list="rcatlist">${catDatalist()}</div>
@@ -2088,6 +2154,7 @@ function recipeEditor(r) {
     <div class="field"><label for="etip">Kleiner Tipp (optional)</label><textarea id="etip" class="input textarea" rows="2">${esc(d.tip)}</textarea></div>
     <div class="field"><label for="en">Hinweis / Quelle (optional)</label><textarea id="en" class="input textarea" rows="2">${esc(d.note)}</textarea></div>`}
     <div class="err" id="eerr"></div>
+    ${progressHtml('eprog')}
     <button class="btn btn-lime btn-block" id="esave">Speichern</button>`, body => {
     const showImg = async () => { const el = $('#eimg', body); if (!el) return; if (!d.image) { el.style.backgroundImage = ''; el.innerHTML = '<span class="muted small">Kein Bild</span>'; return; } el.innerHTML = ''; try { el.style.backgroundImage = `url("${await db.recipeFileUrl(d.image)}")`; } catch { /* kein Vorschaubild */ } };
     showImg();
@@ -2099,13 +2166,15 @@ function recipeEditor(r) {
       if (!d.title) { $('#eerr', body).textContent = 'Gib einen Titel ein.'; $('#et', body).focus(); return; }
       if (!pdf) Object.assign(d, { subtitle: val('#es'), intro: val('#ei'), servings: val('#ey'), prep: val('#ep'), cook: val('#ek'), total: val('#eg'), groups: textToGroups($('#ez', body).value), steps: textToSteps($('#ez2', body).value), tip: val('#etip'), note: val('#en') });
       if (d.groups?.length && d.steps?.length) delete d.incomplete;
-      const btn = e.currentTarget; btn.disabled = true; btn.textContent = 'Wird gespeichert …';
+      const btn = e.currentTarget; btn.hidden = true;
+      const pr = progress($('#eprog', body)); pr.set(10, 'Rezept wird vorbereitet …');
       try {
-        const saved = await persistRecipe(d, prev);
+        const saved = await persistRecipe(d, prev, (p, l) => pr.set(p, l));
+        pr.set(100, 'Gespeichert'); await sleep(300);
         upsertLocal(saved); toast('Rezept gespeichert');
         if (route.last !== 'rezepte') { route.after = () => recipeSheet(saved.id); go('rezepte'); }
         else { renderRezepte(); recipeSheet(saved.id); }
-      } catch (err) { $('#eerr', body).textContent = recipeErrText(err); btn.disabled = false; btn.textContent = 'Speichern'; }
+      } catch (err) { $('#eerr', body).textContent = recipeErrText(err); pr.hide(); btn.hidden = false; }
     };
   });
 }

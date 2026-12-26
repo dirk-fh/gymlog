@@ -18,7 +18,11 @@ const json = (body: unknown, status = 200) =>
 
 const MAX_HTML = 4 * 1024 * 1024;   // 4 MB
 const MAX_IMAGE = 3 * 1024 * 1024;  // 3 MB
-const UA = 'Mozilla/5.0 (compatible; GymlogRezeptImport/1.0)';
+// Viele Rezeptseiten (z. B. Chefkoch) blockieren Anfragen, die sich als Bot ausgeben. Darum wie ein normaler Browser.
+const UAS = [
+  'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1',
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+];
 
 // Nur öffentliche Webseiten: keine internen Adressen
 function allowed(u: URL) {
@@ -34,11 +38,20 @@ function allowed(u: URL) {
   return true;
 }
 
-async function fetchLimited(url: string, accept: string, max: number) {
+async function fetchLimited(url: string, accept: string, max: number, referer = '') {
+  let last: unknown;
+  for (const ua of UAS) {
+    try { return await fetchOnce(url, accept, max, ua, referer); }
+    catch (e) { last = e; const m = e instanceof Error ? e.message : ''; if (m === 'too_large' || m === 'blocked' || m === 'http_404') break; }
+  }
+  throw last;
+}
+
+async function fetchOnce(url: string, accept: string, max: number, ua: string, referer: string) {
   const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), 12000);
+  const t = setTimeout(() => ctrl.abort(), 15000);
   try {
-    const res = await fetch(url, { headers: { 'User-Agent': UA, 'Accept': accept, 'Accept-Language': 'de,en;q=0.8' }, redirect: 'follow', signal: ctrl.signal });
+    const res = await fetch(url, { headers: { 'User-Agent': ua, 'Accept': accept, 'Accept-Language': 'de-DE,de;q=0.9,en;q=0.7', 'Cache-Control': 'no-cache', ...(referer ? { 'Referer': referer } : {}) }, redirect: 'follow', signal: ctrl.signal });
     if (!res.ok || !res.body) throw new Error(`http_${res.status}`);
     if (!allowed(new URL(res.url))) throw new Error('blocked');
     const reader = res.body.getReader();
@@ -105,7 +118,7 @@ Deno.serve(async (req) => {
       try {
         const abs = new URL(imgUrl, page.finalUrl);
         if (allowed(abs)) {
-          const img = await fetchLimited(abs.href, 'image/*', MAX_IMAGE);
+          const img = await fetchLimited(abs.href, 'image/avif,image/webp,image/jpeg,image/png,image/*;q=0.8', MAX_IMAGE, page.finalUrl);
           const type = img.type.split(';')[0];
           if (/^image\/(jpeg|png|webp)$/.test(type)) image = `data:${type};base64,${toBase64(img.buf)}`;
         }
@@ -114,6 +127,8 @@ Deno.serve(async (req) => {
     return json({ url: page.finalUrl, jsonld: blocks, meta: info, image });
   } catch (e) {
     const m = e instanceof Error ? e.message : '';
-    return json({ error: m === 'too_large' ? 'too_large' : m.startsWith('http_') ? 'unreachable' : 'unreachable' }, 502);
+    // Genaue Ursache mitschicken, damit die App sie anzeigen kann (z. B. http_403 = Seite blockiert)
+    const error = m === 'too_large' ? 'too_large' : m === 'http_403' || m === 'http_429' || m === 'http_503' ? 'blocked' : m === 'http_404' ? 'not_found' : 'unreachable';
+    return json({ error, detail: m || (e instanceof DOMException && e.name === 'AbortError' ? 'timeout' : 'fetch_failed') }, 502);
   }
 });
