@@ -3,7 +3,7 @@ import { pictoSvg } from './pictograms.js';
 import { FLOW, CYCLE_COMPLAINTS, MEAL_COMPLAINTS, MEALS, normDay, hasEntry, PHASES, keyOf, parseKey, addDays, diffDays, todayKey, cycleInfo, dayStatus, analyze, rangeOf, buildXlsx, buildPdf, buildDoctorPdf, mealSuggestions, ENERGY, MOOD, trainingByPhase, checkByPhase, sleepEffect, recentChecks } from './diary.js';
 import { GOALS, LEVELS, WEEKDAYS, generatePlan, recommend, exerciseTargets, fmtKg, e1rm, exerciseById, plateau } from './coach.js';
 import * as db from './store.js';
-import { newRecipe, parseImport, parsePdf, groupsToText, textToGroups, stepsToText, textToSteps, shrinkImage as shrinkRecipeImage, buildRecipePdf, pdfFileName } from './recipes.js';
+import { newRecipe, parseImport, parsePdf, scaleIngredient, baseServings, normalizeRecipe, groupsToText, textToGroups, stepsToText, textToSteps, shrinkImage as shrinkRecipeImage, buildRecipePdf, pdfFileName } from './recipes.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
@@ -1931,8 +1931,19 @@ function progress(el) {
 function upsertLocal(r) { recipes = [...allRecipes().filter(x => x.id !== r.id), r]; }
 
 // Detailansicht im einheitlichen Layout
+// Zutatenliste: Menge + Einheit in eigener Spalte, auf gewünschte Portionen umgerechnet
+function ingrHtml(r, factor) {
+  return r.groups.map(g => `<div class="r-group">${g.name ? `<b class="r-gname">${esc(g.name)}</b>` : ''}${g.items.map(i => {
+    const p = scaleIngredient(i, factor); const amt = [p.amount, p.unit].filter(Boolean).join(' ');
+    return `<div class="r-item"><span class="r-amt${factor !== 1 && p.qty ? ' scaled' : ''}">${esc(amt)}</span><span>${esc(p.name)}</span></div>`;
+  }).join('')}</div>`).join('');
+}
+
 async function recipeSheet(id) {
-  const r = allRecipes().find(x => x.id === id); if (!r) return;
+  const raw = allRecipes().find(x => x.id === id); if (!raw) return;
+  const r = normalizeRecipe(raw);
+  const base = baseServings(r.servings);
+  let serv = base;
   const facts = [['Portionen', r.servings], ['Vorbereitung', r.prep], ['Kochzeit', r.cook], ['Gesamt', r.total]].filter(f => f[1]);
   const src = r.source?.url;
   openSheet(`<div class="sheet-grip"></div>
@@ -1953,9 +1964,10 @@ async function recipeSheet(id) {
         <button class="btn btn-lime btn-block" id="rconv" style="margin-top:12px">Als Rezept übernehmen</button><div style="margin-top:12px">${progressHtml('cprog')}</div>
         <p class="tiny-hint" style="margin-top:6px">Liest Zutaten, Schritte und Bild aus dem PDF. Das Original bleibt erhalten.</p>
         <div class="row" style="gap:10px;margin-top:10px"><button class="btn btn-ghost" id="ropen" style="flex:1">PDF öffnen</button><button class="btn btn-ghost" id="rshare" style="flex:1">Teilen / Speichern</button></div>` : ''}
-      ${facts.length ? `<div class="r-facts" style="--n:${facts.length}">${facts.map(([k, v]) => `<div><b>${k}</b><span>${esc(v)}</span></div>`).join('')}</div>` : ''}
-      ${(r.groups || []).length ? `<h3 class="r-h">Zutaten</h3><div class="r-ingr">${r.groups.map(g => `<div class="r-group">${g.name ? `<b>${esc(g.name)}</b>` : ''}${g.items.map(i => `<span>${esc(i)}</span>`).join('')}</div>`).join('')}</div>` : ''}
+      ${facts.length ? `<div class="r-facts" style="--n:${facts.length}">${facts.map(([k, v]) => `<div><b>${k}</b><span data-fact="${k}">${esc(v)}</span></div>`).join('')}</div>` : ''}
+      ${(r.groups || []).length ? `<div class="row between r-ihead"><h3 class="r-h" style="margin:0">Zutaten</h3>${base ? `<div class="r-serv"><button class="icon-btn" id="rsm" aria-label="Weniger Portionen">−</button><span id="rsv" aria-live="polite">${esc(r.servings)} Portionen</span><button class="icon-btn" id="rsp" aria-label="Mehr Portionen">+</button></div>` : ''}</div><div class="r-ingr" id="ringr">${ingrHtml(r, 1)}</div>` : ''}
       ${(r.steps || []).length ? `<h3 class="r-h">Zubereitung</h3><ol class="r-steps">${r.steps.map((s, i) => `<li><span class="r-no">${String(i + 1).padStart(2, '0')}</span><p>${s.title ? `<b>${esc(/[.!?:]$/.test(s.title) ? s.title : `${s.title}.`)}</b> ` : ''}${esc(s.text)}</p></li>`).join('')}</ol>` : ''}
+      ${r.remark ? `<div class="r-remark"><b>Anmerkung</b> · ${esc(r.remark)}</div>` : ''}
       ${r.tip ? `<div class="r-tip"><b>Kleiner Tipp</b> · ${esc(r.tip)}</div>` : ''}
       ${r.kind === 'recipe' && !(r.groups || []).length && !(r.steps || []).length ? `<div class="info-box">Zu diesem Rezept sind noch keine Zutaten und Schritte hinterlegt.${src ? ' Auf der Seite wurden keine Rezeptdaten gefunden.' : ''} Tippe auf ${ICON.edit} zum Ergänzen.</div>` : ''}
       ${r.note ? `<p class="r-note">${esc(r.note)}</p>` : ''}
@@ -1971,6 +1983,19 @@ async function recipeSheet(id) {
       catch (err) { btn.classList.toggle('on', r.fav); toast(recipeErrText(err)); }
     };
     $('#redit', body).onclick = () => recipeEditor(r);
+    // Portionsrechner: Mengen proportional umrechnen
+    const setServ = n => {
+      serv = Math.max(1, Math.min(60, n));
+      const txt = serv === base ? r.servings : String(serv);
+      $('#rsv', body).textContent = `${txt} ${serv === 1 && serv !== base ? 'Portion' : 'Portionen'}`;
+      $('#rsv', body).classList.toggle('changed', serv !== base);
+      const f = $('[data-fact="Portionen"]', body); if (f) f.textContent = txt;
+      $('#ringr', body).innerHTML = ingrHtml(r, serv / base);
+      $('#rsm', body).disabled = serv <= 1;
+    };
+    $('#rsm', body)?.addEventListener('click', () => setServ(Math.ceil(serv) - 1));
+    $('#rsp', body)?.addEventListener('click', () => setServ(Math.floor(serv) + 1));
+    $('#rsv', body)?.addEventListener('click', () => setServ(base));
     $('#rconv', body)?.addEventListener('click', async e => {
       const btn = e.currentTarget; btn.hidden = true;
       const pr = progress($('#cprog', body));
@@ -1985,7 +2010,7 @@ async function recipeSheet(id) {
     });
     $('#rpdf', body)?.addEventListener('click', async e => {
       const btn = e.currentTarget; btn.disabled = true; toast('PDF wird erstellt …');
-      try { const img = r.image ? await db.recipeFileData(r.image).catch(() => null) : null; await saveBlob(await buildRecipePdf(r, img), pdfFileName(r)); }
+      try { const img = r.image ? await db.recipeFileData(r.image).catch(() => null) : null; await saveBlob(await buildRecipePdf(r, img, serv !== base ? serv : null), pdfFileName(r)); }
       catch { toast('PDF konnte nicht erstellt werden'); }
       btn.disabled = false;
     });
@@ -2128,7 +2153,7 @@ async function persistRecipe(r, prev = null, step = () => {}) {
 
 function recipeEditor(r) {
   const prev = allRecipes().find(x => x.id === r.id) || null;
-  const d = { ...r };
+  const d = { ...normalizeRecipe(r) };
   const pdf = d.kind === 'pdf';
   openSheet(`<div class="sheet-grip"></div>
     <div class="row between" style="margin-bottom:12px"><h2 class="h-display h-lg" style="margin:0">${prev ? 'Rezept bearbeiten' : 'Neues Rezept'}</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
@@ -2152,6 +2177,7 @@ function recipeEditor(r) {
     </div>
     <div class="field"><label for="ez">Zutaten</label><textarea id="ez" class="input textarea" rows="8" placeholder="Für den Stampf:&#10;500 g Kartoffeln&#10;400 g Süßkartoffeln&#10;&#10;Für die Soße:&#10;2 Zwiebeln">${esc(groupsToText(d.groups))}</textarea><span class="tiny-hint">Eine Zutat pro Zeile. Zeilen mit Doppelpunkt am Ende werden zu Überschriften („Für die Soße:“).</span></div>
     <div class="field"><label for="ez2">Zubereitung</label><textarea id="ez2" class="input textarea" rows="8" placeholder="Zwiebeln karamellisieren: Öl erhitzen und die Zwiebeln 15 Minuten braten.">${esc(stepsToText(d.steps))}</textarea><span class="tiny-hint">Ein Schritt pro Zeile. Optional mit kurzem Titel vor einem Doppelpunkt – er wird fett gedruckt.</span></div>
+    <div class="field"><label for="erem">Anmerkung (optional)</label><textarea id="erem" class="input textarea" rows="2" placeholder="z. B. Varianten oder Hinweise des Rezeptautors">${esc(d.remark)}</textarea></div>
     <div class="field"><label for="etip">Kleiner Tipp (optional)</label><textarea id="etip" class="input textarea" rows="2">${esc(d.tip)}</textarea></div>
     <div class="field"><label for="en">Hinweis / Quelle (optional)</label><textarea id="en" class="input textarea" rows="2">${esc(d.note)}</textarea></div>`}
     <div class="err" id="eerr"></div>
@@ -2165,7 +2191,7 @@ function recipeEditor(r) {
       const val = id => $(id, body)?.value.trim() ?? '';
       d.title = val('#et'); d.category = val('#ec');
       if (!d.title) { $('#eerr', body).textContent = 'Gib einen Titel ein.'; $('#et', body).focus(); return; }
-      if (!pdf) Object.assign(d, { subtitle: val('#es'), intro: val('#ei'), servings: val('#ey'), prep: val('#ep'), cook: val('#ek'), total: val('#eg'), groups: textToGroups($('#ez', body).value), steps: textToSteps($('#ez2', body).value), tip: val('#etip'), note: val('#en') });
+      if (!pdf) Object.assign(d, { subtitle: val('#es'), intro: val('#ei'), servings: val('#ey'), prep: val('#ep'), cook: val('#ek'), total: val('#eg'), groups: textToGroups($('#ez', body).value), steps: textToSteps($('#ez2', body).value), tip: val('#etip'), remark: val('#erem'), note: val('#en') });
       if (d.groups?.length && d.steps?.length) delete d.incomplete;
       const btn = e.currentTarget; btn.hidden = true;
       const pr = progress($('#eprog', body)); pr.set(10, 'Rezept wird vorbereitet …');

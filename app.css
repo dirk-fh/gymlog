@@ -615,3 +615,18 @@ button.meal-home-row.now .meal-lbl { color: var(--lime); }
 .r-prog-pct { font-variant-numeric: tabular-nums; color: var(--text); font-weight: 600; }
 .r-prog-bar { height: 8px; border-radius: 99px; background: var(--card-2); overflow: hidden; }
 .r-prog-bar i { display: block; height: 100%; width: 0; border-radius: inherit; background: var(--lime); transition: width .25s ease; }
+/* Zutaten mit Mengenspalte, Portionsrechner, Anmerkung */
+.r-ihead { margin: 4px 0 10px; gap: 10px; }
+.r-serv { display: flex; align-items: center; gap: 4px; background: var(--card); border-radius: 99px; padding: 3px; }
+.r-serv .icon-btn { width: 32px; height: 32px; font-size: 18px; line-height: 1; background: var(--card-2); }
+.r-serv .icon-btn:disabled { opacity: .35; }
+.r-serv span { min-width: 92px; text-align: center; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; cursor: pointer; }
+.r-serv span.changed { color: var(--lime); }
+.r-gname { display: block; margin-bottom: 2px; }
+.r-item { display: grid; grid-template-columns: 5.6em 1fr; gap: 10px; align-items: baseline; padding: 5px 0; border-bottom: 1px solid var(--line-2); }
+.r-group .r-item:last-child { border-bottom: 0; }
+.r-amt { font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text); text-align: right; white-space: nowrap; }
+.r-amt.scaled { color: var(--lime); }
+.r-group { gap: 0 !important; }
+.r-remark { border: 1.5px solid var(--card-2); border-radius: 12px; padding: 12px 14px; font-size: 13.5px; color: var(--text-2); line-height: 1.5; margin-bottom: 12px; }
+.r-remark b { color: var(--text); }

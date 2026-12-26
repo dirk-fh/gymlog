@@ -7,7 +7,7 @@
 //   image: Speicherpfad oder data-URL, pdf: Speicherpfad (nur kind 'pdf'),
 //   source: { url, site }, fav, by, createdAt }
 
-export const newRecipe = () => ({ kind: 'recipe', title: '', subtitle: '', category: '', intro: '', servings: '', prep: '', cook: '', total: '', groups: [], steps: [], tip: '', note: '', image: null, source: null, fav: false });
+export const newRecipe = () => ({ kind: 'recipe', title: '', subtitle: '', category: '', intro: '', servings: '', prep: '', cook: '', total: '', groups: [], steps: [], tip: '', remark: '', note: '', image: null, source: null, fav: false });
 
 const decode = s => { const t = document.createElement('textarea'); t.innerHTML = String(s ?? ''); return t.value; };
 const clean = s => decode(String(s ?? '').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, ' ')).replace(/[ \t\u00a0]+/g, ' ').replace(/\s*\n\s*/g, '\n').trim();
@@ -79,7 +79,7 @@ export function parseImport(res) {
     servings: yieldTxt.replace(/\s*(portionen|portion|servings?|personen|stück)\b.*$/i, '').trim() || yieldTxt,
     prep: fmtMin(prep), cook: fmtMin(cook), total: fmtMin(total),
     groups: [{ name: '', items: [].concat(r.recipeIngredient || r.ingredients || []).map(clean).filter(Boolean) }].filter(g => g.items.length),
-    steps: stepsOf(r.recipeInstructions),
+    ...splitRemarks(stepsOf(r.recipeInstructions)),
     note: `Quelle: ${[author, site].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(' · ')}${res.url ? ` – ${res.url}` : ''}`,
   };
 }
@@ -160,7 +160,8 @@ export async function parsePdf(buf, onProgress = () => {}) {
   const iSteps = findIdx(/^(zubereitung|anleitung|sogehts|instructions|method|directions|zubereitungsschritte)$/);
   const iTip = all.findIndex(s => /^(kleiner\s+)?tipp\b/i.test(s.text));
   const iNote = all.findIndex(s => /^hinweis\s*:/i.test(s.text));
-  const ends = [iIng, iSteps, iTip, iNote].filter(i => i >= 0);
+  const iRem = all.findIndex(s => /^anmerkung(en)?\b/i.test(s.text));
+  const ends = [iIng, iSteps, iTip, iNote, iRem].filter(i => i >= 0);
   const until = from => Math.min(...ends.filter(i => i > from), all.length);
   const r = { ...newRecipe(), found: iIng >= 0 || iSteps >= 0 };
 
@@ -200,8 +201,16 @@ export async function parsePdf(buf, onProgress = () => {}) {
     const cols = twoCols ? [part.filter(s => s.x < mid), part.filter(s => s.x >= mid)] : [part];
     const groups = []; let cur = null;
     for (const col of cols) {
-      col.sort((a, b) => a.page - b.page || b.y - a.y);
+      col.sort((a, b) => a.page - b.page || b.y - a.y || a.x - b.x);
+      // Menge und Zutat stehen oft in getrennten Spalten derselben Zeile; umbrochene Zeilen folgen dicht darunter
+      const lines = [];
       for (const s of col) {
+        const last = lines[lines.length - 1];
+        if (last && last.page === s.page && Math.abs(last.y - s.y) < 2.5) { last.text += ' ' + s.text; last.items.push(...s.items); continue; }
+        if (last && last.page === s.page && last.y - s.y < s.size * 1.55 && s.x > last.x + 5 && !/^\d/.test(s.text) && !last.head) { last.text += ' ' + s.text; last.y = s.y; continue; }
+        lines.push({ ...s, items: [...s.items], head: s.items.every(it => it.font !== body) && Object.keys(fontCount).length > 1 && !/^\d/.test(s.text) });
+      }
+      for (const s of lines) {
         const isHead = (s.items.every(it => it.font !== body) && Object.keys(fontCount).length > 1 && !/^\d/.test(s.text)) || (/:$/.test(s.text) && !/^\d/.test(s.text));
         if (isHead) { cur = { name: s.text.replace(/:$/, ''), items: [] }; groups.push(cur); continue; }
         if (!cur) { cur = { name: '', items: [] }; groups.push(cur); }
@@ -238,6 +247,8 @@ export async function parsePdf(buf, onProgress = () => {}) {
   }
   if (iTip >= 0) r.tip = joinLines(all.slice(iTip, until(iTip)).map(s => s.text)).replace(/^(kleiner\s+)?tipp\s*[·:\-–]?\s*/i, '');
   if (iNote >= 0) r.note = joinLines(all.slice(iNote, until(iNote)).map(s => s.text));
+  if (iRem >= 0) r.remark = joinLines(all.slice(iRem, until(iRem)).map(s => s.text)).replace(/^anmerkung(en)?\s*[·:\-–]?\s*/i, '');
+  if (r.steps.length) { const sp = splitRemarks(r.steps); r.steps = sp.steps; if (sp.remark) r.remark = [r.remark, sp.remark].filter(Boolean).join(' '); }
   return { draft: r, image };
 }
 function addPiece(cur, it, body, strip) {
@@ -253,6 +264,88 @@ function joinLines(parts) {
     if (/[a-zäöüß]-$/.test(acc) && /^[a-zäöüß]/.test(p)) return acc.slice(0, -1) + p;
     return /\s$/.test(acc) ? acc + p : `${acc} ${p}`;
   }, '').replace(/\s+([,.;:!?])/g, '$1').trim();
+}
+
+// ---------- Zutaten: Menge, Einheit, Name ----------
+const FRAC = { '½': 0.5, '¼': 0.25, '¾': 0.75, '⅓': 1 / 3, '⅔': 2 / 3, '⅛': 0.125 };
+const NUM = String.raw`(?:\d+\s+\d+\/\d+|\d+\s*[½¼¾⅓⅔⅛]|\d+\/\d+|[½¼¾⅓⅔⅛]|\d+(?:[.,]\d+)?)`;
+const AMOUNT_RE = new RegExp(String.raw`^(ca\.?\s*|etwa\s+|circa\s+)?(${NUM}(?:\s*(?:-|–|bis)\s*${NUM})?)\s*`, 'i');
+const UNITS = ['kg', 'g', 'mg', 'l', 'ml', 'cl', 'dl', 'EL', 'TL', 'Msp.', 'Msp', 'Prise', 'Prisen', 'Pck.', 'Päckchen', 'Pkt.', 'Packung', 'Packungen', 'Becher', 'Bund', 'Dose', 'Dosen', 'Glas', 'Gläser', 'Stück', 'Stk.', 'Scheibe', 'Scheiben', 'Zehe', 'Zehen', 'Tasse', 'Tassen', 'Handvoll', 'Spritzer', 'Schuss', 'Tropfen', 'Blatt', 'Blätter', 'Zweig', 'Zweige', 'Stange', 'Stangen', 'Knolle', 'Knollen', 'Kopf', 'Köpfe', 'Würfel', 'Liter', 'Gramm', 'Kilogramm', 'Milliliter', 'Esslöffel', 'Teelöffel', 'Tbsp', 'tbsp', 'tsp', 'cup', 'cups', 'oz', 'lb', 'cm'];
+const UNIT_RE = new RegExp(String.raw`^(${UNITS.map(u => u.replace('.', '\\.')).join('|')})(?=$|[\s,.(])\.?\s*`);
+const num = s => { s = s.trim(); let m;
+  if ((m = s.match(/^(\d+)\s+(\d+)\/(\d+)$/))) return +m[1] + m[2] / m[3];
+  if ((m = s.match(/^(\d+)\s*([½¼¾⅓⅔⅛])$/))) return +m[1] + FRAC[m[2]];
+  if ((m = s.match(/^(\d+)\/(\d+)$/))) return m[1] / m[2];
+  if (FRAC[s] != null) return FRAC[s];
+  return parseFloat(s.replace(',', '.')); };
+
+// "500 g mehligkochende Kartoffeln" → { amount: '500', unit: 'g', name: 'mehligkochende Kartoffeln', qty: [500] }
+export function splitIngredient(line) {
+  let s = String(line || '').trim(), prefix = '';
+  const m = s.match(AMOUNT_RE);
+  if (!m) return { amount: '', unit: '', name: s, qty: null };
+  prefix = m[1] ? 'ca. ' : '';
+  const amount = m[2].replace(/\s*(?:-|bis)\s*/g, '–').replace(/\s*–\s*/g, '–');
+  s = s.slice(m[0].length);
+  const u = s.match(UNIT_RE);
+  const unit = u ? u[1] : '';
+  if (u) s = s.slice(u[0].length);
+  // Mengenangabe ohne Zutat (z. B. "2026") nicht zerlegen
+  if (!s.trim() && !unit) return { amount: '', unit: '', name: String(line).trim(), qty: null };
+  const qty = amount.split('–').map(num);
+  return { prefix, amount, unit, name: s.trim(), qty: qty.every(Number.isFinite) ? qty : null };
+}
+
+const UNIT_UP = { g: ['kg', 1000], ml: ['l', 1000] };
+const UNIT_DOWN = { kg: ['g', 1000], l: ['ml', 1000] };
+function fmtQty(v, unit) {
+  if (['g', 'ml', 'mg'].includes(unit)) { const step = v >= 100 ? 10 : v >= 20 ? 5 : 1; return String(Math.max(step, Math.round(v / step) * step)); }
+  if (['kg', 'l'].includes(unit)) return String(Math.round(v * 100) / 100).replace('.', ',');
+  // sonst als Bruch (½, ¼, ¾, ⅓, ⅔)
+  const whole = Math.floor(v + 0.04), rest = v - whole;
+  const opts = [[0, ''], [0.25, '¼'], [1 / 3, '⅓'], [0.5, '½'], [2 / 3, '⅔'], [0.75, '¾'], [1, '']];
+  const [fv, fc] = opts.reduce((a, b) => Math.abs(b[0] - rest) < Math.abs(a[0] - rest) ? b : a);
+  const w = whole + (fv === 1 ? 1 : 0);
+  if (v >= 10) return String(Math.round(v));
+  return w ? `${w}${fc ? ` ${fc}` : ''}` : (fc || '¼');
+}
+// Zutat auf eine andere Portionenzahl umrechnen
+export function scaleIngredient(line, factor) {
+  const p = typeof line === 'string' ? splitIngredient(line) : line;
+  if (!p.qty || factor === 1) return { ...p, amount: p.amount ? p.prefix + p.amount : '' };
+  let unit = p.unit, vals = p.qty.map(q => q * factor);
+  if (UNIT_UP[unit] && vals[0] >= UNIT_UP[unit][1]) { vals = vals.map(v => v / UNIT_UP[unit][1]); unit = UNIT_UP[unit][0]; }
+  else if (UNIT_DOWN[unit] && vals[vals.length - 1] < 1) { vals = vals.map(v => v * UNIT_DOWN[unit][1]); unit = UNIT_DOWN[unit][0]; }
+  const one = vals[vals.length - 1] <= 1;
+  unit = one ? (SINGULAR[unit] || unit) : (PLURAL[unit] || unit);
+  return { ...p, unit, amount: p.prefix + vals.map(v => fmtQty(v, unit)).join('–') };
+}
+const PLURAL = { Zehe: 'Zehen', Scheibe: 'Scheiben', Dose: 'Dosen', Prise: 'Prisen', Tasse: 'Tassen', Stange: 'Stangen', Zweig: 'Zweige', Packung: 'Packungen', Knolle: 'Knollen', Glas: 'Gläser', Blatt: 'Blätter', Kopf: 'Köpfe' };
+const SINGULAR = Object.fromEntries(Object.entries(PLURAL).map(([a, b]) => [b, a]));
+// Grundportionen aus "3–4" bzw. "4 Portionen"
+export const baseServings = s => { const m = String(s || '').match(/\d+(?:[.,]\d+)?/); return m ? parseFloat(m[0].replace(',', '.')) : null; };
+
+// ---------- Anmerkungen aus Schritten herauslösen ----------
+// Viele Seiten hängen eine "Anmerkung:" oder einen "Tipp:" an den letzten Schritt. Die gehört nicht zur Anleitung.
+const REMARK_RE = /(?:^|\s)((?:anmerkung|anmerkungen|hinweis|hinweise|mein tipp|unser tipp|tipp|tip|info|variante|variation|varianten|notiz|note|notes|ps|p\.s\.)\s*:)\s*/i;
+export function splitRemarks(steps) {
+  const out = [], remarks = [];
+  for (const s of steps || []) {
+    const m = s.text.match(REMARK_RE);
+    if (!m) { out.push(s); continue; }
+    const before = s.text.slice(0, m.index).trim(), after = s.text.slice(m.index + m[0].length).trim();
+    const label = m[1].replace(/\s*:$/, '');
+    if (after) remarks.push(/^anmerkung/i.test(label) ? after : `${label.charAt(0).toUpperCase() + label.slice(1)}: ${after}`);
+    if (before) out.push({ ...s, text: before }); // bestand der Schritt nur aus der Anmerkung, entfällt er
+  }
+  return { steps: out, remark: remarks.join(' ') };
+}
+// Für ältere Rezepte: Anmerkung nachträglich herauslösen (ohne zu speichern)
+export function normalizeRecipe(r) {
+  if (!r || r.kind === 'pdf' || !(r.steps || []).length) return r;
+  const { steps, remark } = splitRemarks(r.steps);
+  if (!remark) return r;
+  return { ...r, steps, remark: [r.remark, remark].filter(Boolean).join(' ') };
 }
 
 // ---------- Text-Formate im Bearbeiten-Formular ----------
@@ -298,13 +391,17 @@ async function cropImage(src, aspect) {
 }
 
 // ---------- PDF im einheitlichen Rezeptlayout ----------
-const C = { cat: [122, 139, 111], title: [36, 49, 43], text: [60, 60, 58], muted: [120, 120, 116], box: [239, 238, 232], light: [247, 246, 242], num: [210, 122, 58] };
+const C = { cat: [122, 139, 111], title: [36, 49, 43], text: [60, 60, 58], muted: [120, 120, 116], box: [239, 238, 232], light: [247, 246, 242], num: [210, 122, 58], amount: [92, 108, 82] };
 // Standardschriften im PDF kennen nur westeuropäische Zeichen
 const PDF_MAP = { '⅓': '1/3', '⅔': '2/3', '⅛': '1/8', '−': '-', '‑': '-', '\u2009': ' ', '\u202f': ' ', '×': 'x' };
 const WINANSI = '€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ';
 const pdfText = s => String(s ?? '').replace(/[⅓⅔⅛−‑\u2009\u202f×]/g, c => PDF_MAP[c]).split('').filter(c => c.charCodeAt(0) <= 255 || WINANSI.includes(c)).join('');
 
-export async function buildRecipePdf(r, imageSrc) {
+// servings: gewünschte Portionen (Portionsrechner); Mengen werden passend umgerechnet
+export async function buildRecipePdf(r, imageSrc, servings = null) {
+  r = normalizeRecipe(r);
+  const base = baseServings(r.servings);
+  const factor = servings && base ? servings / base : 1;
   const { jsPDF } = await import('https://cdn.jsdelivr.net/npm/jspdf@2.5.2/+esm');
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
   const L = 22, W = 166, PAGE_B = 280;
@@ -358,7 +455,7 @@ export async function buildRecipePdf(r, imageSrc) {
   }
 
   // Eckdaten
-  const facts = [['Portionen', r.servings], ['Vorbereitung', r.prep], ['Kochzeit', r.cook], ['Gesamt', r.total]].filter(f => f[1]);
+  const facts = [['Portionen', factor !== 1 ? String(servings) : r.servings], ['Vorbereitung', r.prep], ['Kochzeit', r.cook], ['Gesamt', r.total]].filter(f => f[1]);
   if (facts.length) {
     ensure(18);
     const cw = (W - 4) / facts.length;
@@ -371,13 +468,19 @@ export async function buildRecipePdf(r, imageSrc) {
     y += 26;
   }
 
-  // Zutaten in zwei Spalten
-  const groups = (r.groups || []).filter(g => g.items.length || g.name);
+  // Zutaten in zwei Spalten, Menge + Einheit in eigener Spalte
+  const groups = (r.groups || []).filter(g => g.items.length || g.name)
+    .map(g => ({ name: g.name, items: g.items.map(it => scaleIngredient(it, factor)) }));
   if (groups.length) {
     ensure(20);
     font(13, true); color(C.title); doc.text('Zutaten', L, y); y += 6;
-    const colW = (W - 4) / 2 - 8, rowH = 6.2;
-    const heightOf = g => (g.name ? rowH + 0.6 : 0) + g.items.reduce((a, it) => { font(9.5, false); return a + doc.splitTextToSize(pdfText(it), colW).length * rowH; }, 0) + 2;
+    const colW = (W - 4) / 2 - 8, rowH = 6.2, wrapH = 4.4;
+    font(9.5, false);
+    const amtTxt = it => pdfText([it.amount, it.unit].filter(Boolean).join(' '));
+    const amtW = Math.min(26, Math.max(12, ...groups.flatMap(g => g.items.map(it => doc.getTextWidth(amtTxt(it)) + 3))));
+    const lines = it => { font(9.5, false); return doc.splitTextToSize(pdfText(it.name), colW - amtW); };
+    const itemH = it => rowH + (lines(it).length - 1) * wrapH;
+    const heightOf = g => (g.name ? rowH + 0.6 : 0) + g.items.reduce((a, it) => a + itemH(it), 0) + 2;
     // Gruppen so auf zwei Spalten verteilen, dass beide etwa gleich hoch sind
     const total = groups.reduce((a, g) => a + heightOf(g), 0);
     const cols = [[], []]; let acc = 0;
@@ -395,13 +498,18 @@ export async function buildRecipePdf(r, imageSrc) {
       let cy = top; const x = L + 8 + ci * ((W - 4) / 2);
       col.forEach(g => {
         if (g.name) { font(9.5, true); color(C.title); doc.text(pdfText(g.name), x, cy); cy += rowH + 0.6; }
-        g.items.forEach(it => { font(9.5, false); color(C.text); doc.splitTextToSize(pdfText(it), colW).forEach(l => { doc.text(l, x, cy); cy += rowH; }); });
+        g.items.forEach(it => {
+          const hasAmt = it.amount || it.unit;
+          if (hasAmt) { font(9.5, false); color(C.amount); doc.text(amtTxt(it), x, cy); }
+          font(9.5, false); color(C.text);
+          lines(it).forEach((l, li) => { doc.text(l, x + amtW, cy + li * wrapH); });
+          cy += itemH(it);
+        });
         cy += 2;
       });
     });
     y += boxH + 8;
   }
-
   // Zubereitung (wie im Vorbild auf einer neuen Seite)
   if ((r.steps || []).length) {
     doc.addPage(); y = 24;
@@ -422,6 +530,16 @@ export async function buildRecipePdf(r, imageSrc) {
     doc.setFillColor(...C.box); doc.rect(L + 2, y, W - 4, h, 'F');
     const y0 = y; y += 6.5;
     rich('Kleiner Tipp ·', r.tip, 8.5, C.muted, L + 7, W - 14, C.muted);
+    y = y0 + h + 4;
+  }
+  if (r.remark) {
+    font(8.5, false);
+    const lines = doc.splitTextToSize(pdfText(`Anmerkung · ${r.remark}`), W - 12);
+    const h = lines.length * lh(8.5) * 1.35 + 8;
+    y += 2; ensure(h);
+    doc.setDrawColor(...C.box); doc.setLineWidth(0.5); doc.rect(L + 2, y, W - 4, h, 'S');
+    const y0 = y; y += 6.5;
+    rich('Anmerkung ·', r.remark, 8.5, C.muted, L + 7, W - 14, C.title);
     y = y0 + h + 4;
   }
   if (r.note) { y += 1; para(r.note, 8, false, C.muted, L, W, 1.35); }
