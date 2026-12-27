@@ -762,3 +762,5 @@ body.cooking { overflow: hidden; }
 .money-row .money-pos b, .money-row .money-neg b { display: block; font-size: 15px; font-variant-numeric: tabular-nums; }
 .money-row.settle .money-txt b { color: var(--text-2); }
 .money-preview { min-height: 20px; margin: 12px 0 4px; font-size: 14px; color: var(--text-2); }
+
+.cook-amt { display: inline-block; padding: 0 7px; border-radius: 8px; background: rgba(var(--lime-rgb), .2); color: var(--lime); font-weight: 700; font-size: .82em; line-height: 1.4; vertical-align: .08em; white-space: nowrap; }

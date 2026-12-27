@@ -320,7 +320,57 @@ export function scaleIngredient(line, factor) {
   unit = one ? (SINGULAR[unit] || unit) : (PLURAL[unit] || unit);
   return { ...p, unit, amount: p.prefix + vals.map(v => fmtQty(v, unit)).join('–') };
 }
-const PLURAL = { Zehe: 'Zehen', Scheibe: 'Scheiben', Dose: 'Dosen', Prise: 'Prisen', Tasse: 'Tassen', Stange: 'Stangen', Zweig: 'Zweige', Packung: 'Packungen', Knolle: 'Knollen', Glas: 'Gläser', Blatt: 'Blätter', Kopf: 'Köpfe' };
+// ---------- Mengen im Schritttext (Kochmodus) ----------
+// Sucht die Zutaten im Text eines Schritts und hängt die (umgerechnete) Menge an,
+// z. B. „Die Zwiebeln [2] würfeln“. Läuft beim Anzeigen, gilt also für alle vorhandenen Rezepte.
+const SKIP_WORDS = new Set('rot rote roter rotes grün grüne grüner gelb gelbe weiß weiße weißer schwarz schwarze frisch frische frischer frisches groß große großer klein kleine kleiner mittelgroß mittelgroße fein feine grob grobe getrocknet getrocknete gemahlen gemahlener gemahlene gehackt gehackte tk bio etwas evtl optional nach belieben geschmack zum bestreuen servieren garnieren braten type stück stk'.split(' '));
+const STEP_ESC = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const WORD_RE = /[A-Za-zÄÖÜäöüß]+/g;
+function stemWord(w) {
+  let s = w.toLowerCase().replace(/ä/g, 'a').replace(/ö/g, 'o').replace(/ü/g, 'u').replace(/ß/g, 'ss');
+  const m = s.match(/^(.+?)(ern|en|er|n|e|s)$/);
+  if (m && m[1].length >= 2) s = m[1];
+  return s;
+}
+// Stichwörter einer Zutat: Hauptwort zuerst (im Deutschen meist das letzte), Beiwörter weg
+function ingredientKeys(name) {
+  const clean = String(name).replace(/\([^)]*\)/g, ' ').split(/[,;]| oder | und /)[0];
+  const words = (clean.match(WORD_RE) || []).filter(w => w.length >= 2 && !SKIP_WORDS.has(w.toLowerCase()));
+  const nouns = words.filter((w, i) => /^[A-ZÄÖÜ]/.test(w) && !(i < words.length - 1 && /(e|er|es|en)$/.test(w) && /^[A-ZÄÖÜ]/.test(words[i + 1]) && i === 0));
+  return [...(nouns.length ? nouns : words)].reverse().map(stemWord).filter(k => k.length >= 2);
+}
+// Teiltreffer nur in eine Richtung: „Knoblauch“ im Text passt zu „Knoblauchzehen“, „Salzwasser“ aber nicht zu „Salz“
+const keyHits = (key, word, loose) => key === word || (loose && word.length >= 4 && key.startsWith(word) && key.length - word.length <= 5);
+export function stepWithAmounts(text, groups, factor = 1) {
+  const src = String(text || '');
+  const toks = [...src.matchAll(WORD_RE)].map(m => ({ i: m.index, end: m.index + m[0].length, stem: stemWord(m[0]) }));
+  const ingr = (groups || []).flatMap(g => g.items || []).map(line => {
+    const p = scaleIngredient(line, factor);
+    return { amt: [p.amount, p.unit].filter(Boolean).join(' '), keys: ingredientKeys(p.name) };
+  }).filter(x => x.amt && x.keys.length);
+  const at = new Map(); // Token-Index → Mengen
+  for (const x of ingr) {
+    let hit = -1;
+    for (const loose of [false, true]) {
+      for (const k of x.keys) { hit = toks.findIndex(t => keyHits(k, t.stem, loose)); if (hit >= 0) break; }
+      if (hit >= 0) break;
+    }
+    if (hit < 0) continue;
+    // Menge steht schon direkt davor („200 g Mehl“) → nichts ergänzen
+    if (/\d\s*[A-Za-zäöü.]*\s*$/.test(src.slice(Math.max(0, toks[hit].i - 12), toks[hit].i))) continue;
+    const list = at.get(hit) || [];
+    if (!list.includes(x.amt)) list.push(x.amt);
+    at.set(hit, list);
+  }
+  let out = '', pos = 0;
+  [...at.keys()].sort((a, b) => a - b).forEach(h => {
+    out += STEP_ESC(src.slice(pos, toks[h].end)) + ` <span class="cook-amt">${STEP_ESC(at.get(h).join(' + '))}</span>`;
+    pos = toks[h].end;
+  });
+  return out + STEP_ESC(src.slice(pos));
+}
+
+const PLURAL = { Zehe:'Zehen', Scheibe: 'Scheiben', Dose: 'Dosen', Prise: 'Prisen', Tasse: 'Tassen', Stange: 'Stangen', Zweig: 'Zweige', Packung: 'Packungen', Knolle: 'Knollen', Glas: 'Gläser', Blatt: 'Blätter', Kopf: 'Köpfe' };
 const SINGULAR = Object.fromEntries(Object.entries(PLURAL).map(([a, b]) => [b, a]));
 // Grundportionen aus "3–4" bzw. "4 Portionen"
 export const baseServings = s => { const m = String(s || '').match(/\d+(?:[.,]\d+)?/); return m ? parseFloat(m[0].replace(',', '.')) : null; };

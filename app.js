@@ -4,7 +4,7 @@ import { parseCents, fmtEur, centsInput, myPartFor, mergeExpenses, balances, set
 import { FLOW, CYCLE_COMPLAINTS, MEAL_COMPLAINTS, MEALS, normDay, hasEntry, PHASES, keyOf, parseKey, addDays, diffDays, todayKey, cycleInfo, dayStatus, analyze, rangeOf, buildXlsx, buildPdf, buildDoctorPdf, mealSuggestions, trainingByPhase, symptomMeal, symptomTime } from './diary.js';
 import { GOALS, LEVELS, WEEKDAYS, generatePlan, recommend, exerciseTargets, fmtKg, e1rm, exerciseById, plateau } from './coach.js';
 import * as db from './store.js';
-import { newRecipe, parseImport, parsePdf, scaleIngredient, baseServings, normalizeRecipe, groupsToText, textToGroups, stepsToText, textToSteps, shrinkImage as shrinkRecipeImage, buildRecipePdf, pdfFileName, recipeMinutes, recipeDiet, recipeHas, DIETS, AVOID, favList } from './recipes.js';
+import { newRecipe, parseImport, parsePdf, scaleIngredient, baseServings, normalizeRecipe, groupsToText, textToGroups, stepsToText, textToSteps, shrinkImage as shrinkRecipeImage, buildRecipePdf, pdfFileName, recipeMinutes, recipeDiet, recipeHas, DIETS, AVOID, favList, stepWithAmounts } from './recipes.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
@@ -2569,7 +2569,7 @@ function cookMode(r, factor = 1) {
     if (sl.kind === 'end') return `<p class="cook-eyebrow">Zum Schluss</p>${r.remark ? `<div class="r-remark"><b>Anmerkung</b> · ${esc(r.remark)}</div>` : ''}${r.tip ? `<div class="r-tip"><b>Kleiner Tipp</b> · ${esc(r.tip)}</div>` : ''}<p class="cook-done">Guten Appetit!</p>`;
     const m = minsIn(`${sl.s.title} ${sl.s.text}`);
     return `<p class="cook-eyebrow">Schritt ${sl.i + 1} von ${r.steps.length}</p><div class="cook-no">${String(sl.i + 1).padStart(2, '0')}</div>
-      ${sl.s.title ? `<h2 class="cook-title">${esc(sl.s.title.replace(/[:.]$/, ''))}</h2>` : ''}<p class="cook-text">${esc(sl.s.text)}</p>
+      ${sl.s.title ? `<h2 class="cook-title">${esc(sl.s.title.replace(/[:.]$/, ''))}</h2>` : ''}<p class="cook-text">${stepWithAmounts(sl.s.text, r.groups, factor)}</p>
       ${m ? `<button class="cook-timer" data-min="${m}">${ICON.clock} <span>${m} Min. Timer</span></button>` : ''}`;
   };
   const stopTimer = () => { clearInterval(timer); timer = null; };
