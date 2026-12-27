@@ -334,12 +334,12 @@ function renderHome() {
     quick: () => quick,
     cycle: () => db.setting('diary') ? cycleHomeCard() : '',
     meals: () => mealsEnabled() ? mealHomeCard() : '',
-    myplans: () => active || !myPlans().length ? '' : `<div class="section"><div class="section-head"><h2 class="h-display h-md">Eigene Pläne</h2><a class="small muted" href="#/plan?eigene">Bearbeiten ›</a></div>
+    myplans: () => active || !myPlans().length ? '' : `<div class="section"><div class="section-head"><h2 class="h-display h-md">Meine Pläne</h2><a class="small muted" href="#/plan?eigene">Bearbeiten ›</a></div>
       <div class="myplan-row">${myPlans().map(mp => `<button class="myplan-card" data-mp="${mp.id}"><span class="thumbs">${mp.items.map(ex).filter(e => e && e.type !== 'cardio').slice(0, 3).map(e => img(e)).join('')}</span><b>${esc(mp.name)}</b><span class="small muted">${mp.items.length} Übungen</span><span class="mp-go">${ICON.play} Starten</span></button>`).join('')}</div></div>`,
     partner: () => `<div id="partnerSlot">${partnerCardHtml()}</div>`,
     recovery: () => `<div class="section"><div class="section-head"><h2 class="h-display h-md">Erholung</h2></div>${recoveryCard(!sessions.length)}</div>`,
     week: () => `<div class="section">
-      <div class="section-head"><h2 class="h-display h-md">Diese Woche</h2><a class="small muted" href="#/plan?woche">Plan ›</a></div>
+      <div class="section-head"><h2 class="h-display h-md">Diese Woche</h2><a class="small muted" href="#/plan?woche">Coach ›</a></div>
       <div class="week">${WEEKDAYS.map((d, i) => {
         const date = new Date(wk); date.setDate(wk.getDate() + i);
         const done = sessions.some(s => sameDay(s.date, date));
@@ -393,14 +393,14 @@ function startMyPlan(id) {
   db.saveSession({ id: db.uid(), date: new Date().toISOString(), templateId: null, myPlanId: id, entries: mp.items.filter(ex).map(newEntry), finished: false });
   go('training');
 }
-// Reiter „Training“: Wochenplan · Eigene Pläne · Übungen. Der zuletzt genutzte Bereich öffnet sich wieder.
+// Reiter „Training“: Fortschritt · Übungen · Meine Pläne · Coach (Wochenplan). Der zuletzt genutzte Bereich öffnet sich wieder.
 let planTab = null;
 const setPlanTab = t => { planTab = t; if (prefs.trainTab !== t) { prefs.trainTab = t; savePrefs(); } };
 const planSeg = tab => `<div class="seg plan-seg" style="margin-bottom:16px">
-  <button class="${tab === 'woche' ? 'on' : ''}" data-pt="woche">Plan</button>
-  <button class="${tab === 'eigene' ? 'on' : ''}" data-pt="eigene">Eigene</button>
+  <button class="${tab === 'fortschritt' ? 'on' : ''}" data-pt="fortschritt">Fortschritt</button>
   <button class="${tab === 'uebungen' ? 'on' : ''}" data-pt="uebungen">Übungen</button>
-  <button class="${tab === 'fortschritt' ? 'on' : ''}" data-pt="fortschritt">Fortschritt</button></div>`;
+  <button class="${tab === 'eigene' ? 'on' : ''}" data-pt="eigene">Meine Pläne</button>
+  <button class="${tab === 'woche' ? 'on' : ''}" data-pt="woche">Coach</button></div>`;
 const bindPlanSeg = () => $$('[data-pt]').forEach(b => b.onclick = () => {
   const t = b.dataset.pt; setPlanTab(t); renderPlan.wizard = false;
   if (t === 'uebungen' || t === 'fortschritt') go(t); else if (route.last === 'plan') renderPlan(); else go('plan');
@@ -409,7 +409,7 @@ const bindPlanSeg = () => $$('[data-pt]').forEach(b => b.onclick = () => {
 function renderMyPlans() {
   const list = myPlans();
   view.innerHTML = `
-    ${topBar('Eigene Pläne', 'Ohne festen Tag – du entscheidest spontan')}
+    ${topBar('Meine Pläne', 'Ohne festen Tag – du entscheidest spontan')}
     ${planSeg('eigene')}
     ${list.length ? '' : '<div class="info-box" style="margin-bottom:14px">Stell dir Pläne aus allen Übungen zusammen, z. B. „Oberkörper kurz“, „Beine & Po“ oder „Rücken-Tag“. Sie stehen auf Home bereit – du startest einfach den, auf den du heute Lust hast.</div>'}
     <div class="stack">${list.map(mp => `<div class="card myplan-item">
@@ -481,7 +481,7 @@ function pickTemplateSheet() {
   openSheet(`<div class="sheet-grip"></div><h2 class="h-display h-lg" style="margin-bottom:14px">Was steht an?</h2>
     <div class="stack">
       ${plan ? Object.values(plan.templates).map(t => `<button class="card row between" data-tpl="${t.id}" style="text-align:left"><div><div class="h-display h-md">${esc(t.name)}</div><div class="small muted">${t.items.length} Übungen</div></div><div class="thumbs">${t.items.slice(0, 4).map(i => img(ex(i.exId))).join('')}</div></button>`).join('') : ''}
-      ${myPlans().map(mp => `<button class="card row between" data-mp="${mp.id}" style="text-align:left"><div><div class="h-display h-md">${esc(mp.name)}</div><div class="small muted">Eigener Plan · ${mp.items.length} Übungen</div></div><div class="thumbs">${mp.items.slice(0, 4).map(id => img(ex(id))).join('')}</div></button>`).join('')}
+      ${myPlans().map(mp => `<button class="card row between" data-mp="${mp.id}" style="text-align:left"><div><div class="h-display h-md">${esc(mp.name)}</div><div class="small muted">Mein Plan · ${mp.items.length} Übungen</div></div><div class="thumbs">${mp.items.slice(0, 4).map(id => img(ex(id))).join('')}</div></button>`).join('')}
       <button class="btn btn-ghost btn-block" data-tpl="">Freies Training</button>
     </div>`, body => {
     $$('[data-tpl]', body).forEach(b => b.onclick = () => { closeSheet(); if (b.dataset.tpl) startSession(b.dataset.tpl); else startFree(); });
@@ -1175,7 +1175,7 @@ function renderPlan() {
   const plan = db.plan();
   const q = location.hash.split('?')[1];
   if (['woche', 'eigene', 'uebungen', 'fortschritt'].includes(q)) { setPlanTab(q); history.replaceState(null, '', '#/plan'); }
-  const tab = planTab || prefs.trainTab || (plan || !myPlans().length ? 'woche' : 'eigene');
+  const tab = planTab || prefs.trainTab || 'fortschritt';
   if (tab === 'uebungen') { history.replaceState(null, '', '#/uebungen'); route.last = 'uebungen'; return renderUebungen(); }
   if (tab === 'fortschritt') { history.replaceState(null, '', '#/fortschritt'); route.last = 'fortschritt'; return renderFortschritt(); }
   if (tab === 'eigene') return renderMyPlans();
@@ -1185,7 +1185,7 @@ function renderPlan() {
   const sample = exerciseTargets({ type: 'kraft', compound: true }, plan.goal, plan.level);
   const iso = exerciseTargets({ type: 'kraft' }, plan.goal, plan.level);
   view.innerHTML = `
-    ${topBar('Dein Plan', `${plan.days} Tage · ${LEVELS[plan.level].label}`)}
+    ${topBar('Coach',`${plan.days} Tage · ${LEVELS[plan.level].label}`)}
     ${planSeg('woche')}
     <div class="hero hero-rest" style="min-height:0">
       <span class="tag">Ziel</span>
@@ -1225,7 +1225,7 @@ function renderWizard(existing) {
   const draw = () => {
     view.innerHTML = `
       ${topBar('Plan<br><span class="lime">erstellen</span>', 'In drei Schritten')}
-      ${existing ? '' : `${planSeg('woche')}<p class="small muted" style="margin:-6px 0 16px">Wochenplan mit festen Tagen und Coach-Vorschlägen – oder unter „Eigene Pläne“ selbst zusammenstellen, ohne festen Tag.</p>`}
+      ${existing ? '' : `${planSeg('woche')}<p class="small muted" style="margin:-6px 0 16px">Der Coach erstellt dir einen Wochenplan mit festen Tagen und passt die Gewichte an – oder du stellst dir unter „Meine Pläne“ selbst etwas zusammen, ohne festen Tag.</p>`}
       <p class="eyebrow">1 · Dein Ziel</p>
       <div class="goal-grid">${Object.entries(GOALS).map(([k, g]) => `<button class="goal ${st.goal === k ? 'on' : ''}" data-goal="${k}"><span class="t">${g.label}</span><span class="s">${g.short}</span></button>`).join('')}</div>
       <div class="info-box section" style="margin-top:12px">${esc(GOALS[st.goal].tip)}</div>
@@ -2672,7 +2672,7 @@ function tabOrderSheet() {
 const HOME_BLOCKS = [
   { k: 'hero', label: 'Heutiges Training', hint: 'Plan, Start-Knopf, Ruhetag', fixed: true },
   { k: 'quick', label: 'Schnellstart', hint: 'Freies Training, andere Einheit, draußen' },
-  { k: 'myplans', label: 'Eigene Pläne', hint: 'deine Pläne zum spontanen Starten', feature: () => myPlans().length > 0, off: 'erscheint, sobald du einen eigenen Plan erstellt hast' },
+  { k: 'myplans', label: 'Meine Pläne', hint: 'deine Pläne zum spontanen Starten', feature: () => myPlans().length > 0, off: 'erscheint, sobald du einen eigenen Plan erstellt hast' },
   { k: 'cycle', label: 'Zyklus', feature: () => !!db.setting('diary') },
   { k: 'meals', label: 'Essen', feature: () => mealsEnabled() },
   { k: 'partner', label: 'Partner', feature: () => isPaired(), off: 'erscheint, sobald ihr verbunden seid' },
