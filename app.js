@@ -3,7 +3,7 @@ import { pictoSvg } from './pictograms.js';
 import { FLOW, CYCLE_COMPLAINTS, MEAL_COMPLAINTS, MEALS, normDay, hasEntry, PHASES, keyOf, parseKey, addDays, diffDays, todayKey, cycleInfo, dayStatus, analyze, rangeOf, buildXlsx, buildPdf, buildDoctorPdf, mealSuggestions, ENERGY, MOOD, trainingByPhase, checkByPhase, sleepEffect, recentChecks } from './diary.js';
 import { GOALS, LEVELS, WEEKDAYS, generatePlan, recommend, exerciseTargets, fmtKg, e1rm, exerciseById, plateau } from './coach.js';
 import * as db from './store.js';
-import { newRecipe, parseImport, parsePdf, scaleIngredient, baseServings, normalizeRecipe, groupsToText, textToGroups, stepsToText, textToSteps, shrinkImage as shrinkRecipeImage, buildRecipePdf, pdfFileName } from './recipes.js';
+import { newRecipe, parseImport, parsePdf, scaleIngredient, baseServings, normalizeRecipe, groupsToText, textToGroups, stepsToText, textToSteps, shrinkImage as shrinkRecipeImage, buildRecipePdf, pdfFileName, recipeMinutes, recipeDiet, recipeHas, DIETS, AVOID, favList } from './recipes.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
@@ -25,13 +25,25 @@ const ICON = {
   grid: '<svg class="ico" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><path d="M16.5 13.5v6M13.5 16.5h6"/></svg>',
   list: '<svg class="ico" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/></svg>',
   clock: '<svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9.5 2.5h5"/></svg>',
+  star: '<svg class="ico" viewBox="0 0 24 24"><path d="M12 3.8l2.5 5.2 5.7.8-4.1 4 1 5.6-5.1-2.7-5.1 2.7 1-5.6-4.1-4 5.7-.8z"/></svg>',
+  cook: '<svg class="ico" viewBox="0 0 24 24"><path d="M4 11h16v2a7 7 0 0 1-7 7h-2a7 7 0 0 1-7-7zM8 7c0-1.5 1-1.5 1-3M12 7c0-1.5 1-1.5 1-3M16 7c0-1.5 1-1.5 1-3"/></svg>',
 };
 
 let timers = [];
 function clearTimers() { timers.forEach(clearInterval); timers = []; }
 
 // ---------- Hilfen ----------
-const ex = id => exerciseById(id, db.customExercises());
+// Persönliche Übungs-Einstellungen (pro Profil, werden mit dem Konto abgeglichen)
+const isBwOnly = id => !!(db.setting('exBw') || {})[id];
+function setBwOnly(id, on) { const m = { ...(db.setting('exBw') || {}) }; if (on) m[id] = true; else delete m[id]; db.setSetting('exBw', m); }
+const favExIds = () => db.setting('exFav') || [];
+const isFavEx = id => favExIds().includes(id);
+function toggleFavEx(id) { const f = favExIds(); db.setSetting('exFav', f.includes(id) ? f.filter(x => x !== id) : [...f, id]); return !f.includes(id); }
+const ex = id => { const e = exerciseById(id, db.customExercises()); return e && e.type !== 'cardio' && isBwOnly(id) ? { ...e, bwOnly: true } : e; };
+
+// Pausenzeit: fest eingestellt (für alle oder einzelne Übungen) oder automatisch nach Ziel und Übung
+const restCfg = () => db.setting('rest') || {};
+function restFor(exObj, goal, level) { const c = restCfg(); return c.ex?.[exObj.id] || c.all || exerciseTargets(exObj, goal, level).rest; }
 const allExercises = () => [...EXERCISES, ...db.customExercises()];
 const todayIdx = (d = new Date()) => (d.getDay() + 6) % 7;
 function startOfWeek(d = new Date()) {
@@ -62,6 +74,7 @@ function setsSummary(sets, exObj) {
   const w = Math.max(...sets.map(s => s.w || 0));
   const reps = sets.map(s => s.r || 0).join('/');
   if (exObj?.hold) return `${sets.length} × ${reps} s${w ? ` · +${fmtKg(w)} kg` : ''}`;
+  if (exObj?.bwOnly || !w) return `${sets.length} × ${reps} · Eigengewicht`;
   return `${sets.length} × ${reps} · ${fmtKg(w)} kg`;
 }
 function goalOf() { const p = db.plan(); return { goal: p?.goal || 'fitness', level: p?.level || 'fortgeschritten' }; }
@@ -96,7 +109,7 @@ function route() {
   $('#tabbar').classList.toggle('many', $$('#tabbar a').filter(a => !a.hidden).length > 6);
   const fn = routes[name] || renderHome;
   $('#tabbar').hidden = name === 'training';
-  applyTabOrder();
+  applyTabOrder(); applyAccent();
   $$('#tabbar a').forEach(a => a.classList.toggle('on', a.dataset.tab === name));
   if (name !== 'training') stopRest();
   if (name !== route.last) window.scrollTo(0, 0);
@@ -198,6 +211,8 @@ function profileSheet() {
       <button class="toggle-row" id="tmeals" aria-pressed="${mealsEnabled()}"><span><b>Essen</b><span class="small muted" style="display:block">Mahlzeiten und Beschwerden nach dem Essen</span></span><span class="switch ${mealsEnabled() ? 'on' : ''}"></span></button>
       <button class="toggle-row" id="trecipes" aria-pressed="${recipesEnabled()}"><span><b>Rezepte</b><span class="small muted" style="display:block">Eure Rezeptsammlung – gemeinsam mit der verbundenen Person</span></span><span class="switch ${recipesEnabled() ? 'on' : ''}"></span></button>
       <button class="toggle-row" id="tcheck" aria-pressed="${checkEnabled()}"><span><b>Tagesform</b><span class="small muted" style="display:block">Schlaf, Energie und Stimmung – kurzer Check auf Home</span></span><span class="switch ${checkEnabled() ? 'on' : ''}"></span></button>
+      <div class="toggle-row accent-row"><span><b>Akzentfarbe</b><span class="small muted" style="display:block">Farbe für Knöpfe, Timer und Markierungen</span></span></div>
+      <div class="accent-pick" role="radiogroup" aria-label="Akzentfarbe">${ACCENTS.map(a => `<button role="radio" aria-checked="${accentOf().k === a.k}" aria-label="${a.label}" data-acc="${a.k}" style="background:${a.c}" class="${accentOf().k === a.k ? 'on' : ''}"></button>`).join('')}</div>
       <button class="toggle-row" id="homeOrderBtn"><span><b>Home anpassen</b><span class="small muted" style="display:block">Bereiche auf dem Startbildschirm sortieren und ausblenden</span></span><span class="muted">›</span></button>
       <button class="toggle-row" id="tabOrderBtn"><span><b>Leiste unten anordnen</b><span class="small muted" style="display:block">Reihenfolge der Reiter selbst festlegen</span></span><span class="muted">›</span></button></div>
     </div>
@@ -217,10 +232,27 @@ function profileSheet() {
     $('#tabOrderBtn', body).onclick = tabOrderSheet;
     $('#trecipes', body).onclick = () => { const on = !recipesEnabled(); db.setSetting('recipes', on); closeSheet(); toast(on ? 'Rezepte aktiviert – neuer Reiter unten' : 'Rezepte ausgeblendet (Rezepte bleiben erhalten)'); route(); };
     $('#homeOrderBtn', body).onclick = homeOrderSheet;
+    $$('[data-acc]', body).forEach(b => b.onclick = () => {
+      db.setSetting('accent', b.dataset.acc); applyAccent();
+      $$('[data-acc]', body).forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-checked', x === b); });
+    });
     $('#tcheck', body).onclick =() => { const on = !checkEnabled(); db.setSetting('check', on); closeSheet(); toast(on ? 'Tagesform aktiviert' : 'Tagesform ausgeblendet'); route(); };
     $('#tmeals', body).onclick = () => { const on = !mealsEnabled(); db.setSetting('meals', on); closeSheet(); toast(on ? 'Essen aktiviert – neuer Reiter unten' : 'Essen ausgeblendet (Daten bleiben erhalten)'); route(); };
     if (cloud) { bindData(body); bindPartnerSettings(body); refreshPartner(true).then(() => { const el = $('#ptSettings', body); if (el && !$('#sheet').hidden) { el.innerHTML = partnerSettingsHtml(); bindPartnerSettings(body); } }); } else bindProfiles(body);
   });
+}
+
+// Akzentfarbe (pro Profil) – alle Farben sind auf dem dunklen Hintergrund gut lesbar
+const ACCENTS = [
+  { k: 'sand', label: 'Sand', c: '#C9AE86' }, { k: 'rose', label: 'Rosé', c: '#D69A94' }, { k: 'koralle', label: 'Koralle', c: '#E58C6A' },
+  { k: 'gold', label: 'Gold', c: '#E3B94F' }, { k: 'lime', label: 'Limette', c: '#B8D46A' }, { k: 'salbei', label: 'Salbei', c: '#98B092' },
+  { k: 'mint', label: 'Mint', c: '#7FCDB1' }, { k: 'himmel', label: 'Himmel', c: '#8DB7D9' }, { k: 'lavendel', label: 'Lavendel', c: '#AFA0D8' }, { k: 'pink', label: 'Pink', c: '#E38DB8' },
+];
+const accentOf = () => ACCENTS.find(a => a.k === db.setting('accent')) || ACCENTS[0];
+function applyAccent() {
+  const c = accentOf().c, rgb = [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16)).join(',');
+  const st = document.documentElement.style;
+  st.setProperty('--lime', c); st.setProperty('--lime-rgb', rgb);
 }
 
 function bindProfiles(body) {
@@ -302,6 +334,8 @@ function renderHome() {
     check: () => checkEnabled() ? checkHomeCard() : '',
     cycle: () => db.setting('diary') ? cycleHomeCard() : '',
     meals: () => mealsEnabled() ? mealHomeCard() : '',
+    myplans: () => active || !myPlans().length ? '' : `<div class="section"><div class="section-head"><h2 class="h-display h-md">Eigene Pläne</h2><a class="small muted" href="#/plan" id="myPlansAll">Bearbeiten ›</a></div>
+      <div class="myplan-row">${myPlans().map(mp => `<button class="myplan-card" data-mp="${mp.id}"><span class="thumbs">${mp.items.map(ex).filter(e => e && e.type !== 'cardio').slice(0, 3).map(e => img(e)).join('')}</span><b>${esc(mp.name)}</b><span class="small muted">${mp.items.length} Übungen</span><span class="mp-go">${ICON.play} Starten</span></button>`).join('')}</div></div>`,
     partner: () => `<div id="partnerSlot">${partnerCardHtml()}</div>`,
     recovery: () => `<div class="section"><div class="section-head"><h2 class="h-display h-md">Erholung</h2></div>${recoveryCard(!sessions.length)}</div>`,
     week: () => `<div class="section">
@@ -346,6 +380,74 @@ function renderHome() {
   $('#start')?.addEventListener('click', e => startSession(e.currentTarget.dataset.tpl));
   $('#freeStart')?.addEventListener('click', startFree);
   $('#otherTpl')?.addEventListener('click', pickTemplateSheet);
+  $$('[data-mp]').forEach(b => b.onclick = () => startMyPlan(b.dataset.mp));
+  $('#myPlansAll')?.addEventListener('click', () => { planTab = 'eigene'; });
+}
+
+// ---------- Eigene Pläne ----------
+// Frei zusammengestellte Pläne ohne festen Wochentag: man wählt spontan, worauf man Lust hat.
+const myPlans = () => db.setting('myPlans') || [];
+const saveMyPlans = list => db.setSetting('myPlans', list);
+function startMyPlan(id) {
+  if (db.activeSession()) { go('training'); return; }
+  const mp = myPlans().find(x => x.id === id); if (!mp) return;
+  db.saveSession({ id: db.uid(), date: new Date().toISOString(), templateId: null, myPlanId: id, entries: mp.items.filter(ex).map(newEntry), finished: false });
+  go('training');
+}
+let planTab = null;
+const planSeg = tab => `<div class="seg plan-seg" style="margin-bottom:16px"><button class="${tab === 'woche' ? 'on' : ''}" data-pt="woche">Wochenplan</button><button class="${tab === 'eigene' ? 'on' : ''}" data-pt="eigene">Eigene Pläne${myPlans().length ? ` (${myPlans().length})` : ''}</button></div>`;
+const bindPlanSeg = () => $$('[data-pt]').forEach(b => b.onclick = () => { planTab = b.dataset.pt; renderPlan.wizard = false; renderPlan(); });
+
+function renderMyPlans() {
+  const list = myPlans();
+  view.innerHTML = `
+    ${topBar('Eigene Pläne', 'Ohne festen Tag – du entscheidest spontan')}
+    ${planSeg('eigene')}
+    ${list.length ? '' : '<div class="info-box" style="margin-bottom:14px">Stell dir Pläne aus allen Übungen zusammen, z. B. „Oberkörper kurz“, „Beine & Po“ oder „Rücken-Tag“. Sie stehen auf Home bereit – du startest einfach den, auf den du heute Lust hast.</div>'}
+    <div class="stack">${list.map(mp => `<div class="card myplan-item">
+      <div class="row between" style="gap:10px"><div style="min-width:0"><div class="h-display h-md">${esc(mp.name)}</div><div class="small muted ellipsis">${mp.items.map(id => esc(ex(id)?.name || '')).filter(Boolean).join(' · ')}</div></div><button class="icon-btn" data-mpedit="${mp.id}" aria-label="${esc(mp.name)} bearbeiten">${ICON.edit}</button></div>
+      <button class="btn btn-lime btn-block" data-mp="${mp.id}" style="margin-top:12px">${ICON.play} Starten</button></div>`).join('')}</div>
+    <button class="btn btn-ghost btn-block section" id="mpnew">${ICON.plus} Neuer Plan</button>`;
+  bindTop(); bindPlanSeg();
+  $$('[data-mp]').forEach(b => b.onclick = () => startMyPlan(b.dataset.mp));
+  $$('[data-mpedit]').forEach(b => b.onclick = () => myPlanEditor(list.find(x => x.id === b.dataset.mpedit)));
+  $('#mpnew').onclick = () => myPlanEditor(null);
+}
+
+function myPlanEditor(orig, draft = null) {
+  const d = draft || (orig ? { ...orig, items: [...orig.items] } : { id: db.uid(), name: '', items: [] });
+  const draw = body => {
+    body.innerHTML = `<div class="sheet-grip"></div>
+      <div class="row between" style="margin-bottom:12px"><h2 class="h-display h-lg" style="margin:0">${orig ? 'Plan bearbeiten' : 'Neuer Plan'}</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+      <div class="field"><label for="mpname">Name</label><input id="mpname" class="input" maxlength="40" placeholder="z. B. Oberkörper kurz" value="${esc(d.name)}" autocomplete="off"></div>
+      <p class="eyebrow">Übungen</p>
+      ${d.items.length ? d.items.map((id, i) => { const e = ex(id); return e ? `<div class="tpl-item">${img(e)}<div style="font-weight:600">${esc(e.name)}</div>
+        <div class="row" style="gap:4px"><button class="icon-btn" data-up="${i}" aria-label="nach oben">${ICON.up}</button><button class="icon-btn" data-down="${i}" aria-label="nach unten">${ICON.down}</button><button class="icon-btn" data-del="${i}" aria-label="entfernen" style="color:var(--hot)">${ICON.trash}</button></div></div>` : ''; }).join('') : '<p class="small muted">Noch keine Übungen.</p>'}
+      <button class="btn btn-ghost btn-block" id="mpadd" style="margin-top:8px">${ICON.plus} Übungen hinzufügen</button>
+      <div class="err" id="mperr"></div>
+      <button class="btn btn-lime btn-block section" id="mpsave">Speichern</button>
+      ${orig ? '<button class="btn btn-block btn-danger" id="mpdel" style="background:transparent;margin-top:6px">Plan löschen</button>' : ''}`;
+    const keepName = () => { d.name = $('#mpname', body).value; };
+    $$('[data-up]', body).forEach(b => b.onclick = () => { keepName(); const i = +b.dataset.up; if (i > 0) { [d.items[i - 1], d.items[i]] = [d.items[i], d.items[i - 1]]; draw(body); } });
+    $$('[data-down]', body).forEach(b => b.onclick = () => { keepName(); const i = +b.dataset.down; if (i < d.items.length - 1) { [d.items[i + 1], d.items[i]] = [d.items[i], d.items[i + 1]]; draw(body); } });
+    $$('[data-del]', body).forEach(b => b.onclick = () => { keepName(); d.items.splice(+b.dataset.del, 1); draw(body); });
+    $('#mpadd', body).onclick = () => { keepName(); exercisePicker(ids => { d.items.push(...ids); myPlanEditor(orig, d); }, d.items); };
+    $('#mpsave', body).onclick = () => {
+      keepName(); d.name = d.name.trim();
+      if (!d.name) { $('#mperr', body).textContent = 'Gib dem Plan einen Namen.'; return; }
+      if (!d.items.length) { $('#mperr', body).textContent = 'Füge mindestens eine Übung hinzu.'; return; }
+      const list = myPlans().filter(x => x.id !== d.id);
+      const i = myPlans().findIndex(x => x.id === d.id);
+      list.splice(i < 0 ? list.length : i, 0, { id: d.id, name: d.name, items: d.items });
+      saveMyPlans(list); closeSheet(); toast('Plan gespeichert'); planTab = 'eigene';
+      if (route.last === 'plan') renderPlan(); else if (route.last === 'home') renderHome();
+    };
+    $('#mpdel', body)?.addEventListener('click', () => {
+      if (!confirm(`„${orig.name}“ löschen? Bisherige Trainings bleiben erhalten.`)) return;
+      saveMyPlans(myPlans().filter(x => x.id !== orig.id)); closeSheet(); toast('Plan gelöscht'); renderPlan();
+    });
+  };
+  openSheet('', body => draw(body));
 }
 
 // Freies Training: startet leer, Übungen kommen während des Trainings dazu.
@@ -371,9 +473,11 @@ function pickTemplateSheet() {
   openSheet(`<div class="sheet-grip"></div><h2 class="h-display h-lg" style="margin-bottom:14px">Was steht an?</h2>
     <div class="stack">
       ${plan ? Object.values(plan.templates).map(t => `<button class="card row between" data-tpl="${t.id}" style="text-align:left"><div><div class="h-display h-md">${esc(t.name)}</div><div class="small muted">${t.items.length} Übungen</div></div><div class="thumbs">${t.items.slice(0, 4).map(i => img(ex(i.exId))).join('')}</div></button>`).join('') : ''}
+      ${myPlans().map(mp => `<button class="card row between" data-mp="${mp.id}" style="text-align:left"><div><div class="h-display h-md">${esc(mp.name)}</div><div class="small muted">Eigener Plan · ${mp.items.length} Übungen</div></div><div class="thumbs">${mp.items.slice(0, 4).map(id => img(ex(id))).join('')}</div></button>`).join('')}
       <button class="btn btn-ghost btn-block" data-tpl="">Freies Training</button>
     </div>`, body => {
     $$('[data-tpl]', body).forEach(b => b.onclick = () => { closeSheet(); if (b.dataset.tpl) startSession(b.dataset.tpl); else startFree(); });
+    $$('[data-mp]', body).forEach(b => b.onclick = () => { closeSheet(); startMyPlan(b.dataset.mp); });
   });
 }
 
@@ -515,7 +619,7 @@ function newEntry(exId) {
   const rec = recommend(e, db.historyFor(exId), goal, level);
   if (e.type === 'cardio') return { exId, sets: [{ min: rec.minutes, lvl: rec.level ?? '', done: false }] };
   const n = rec.sets || exerciseTargets(e, goal, level).sets;
-  return { exId, sets: Array.from({ length: n }, () => ({ w: rec.weight ?? '', r: rec.reps ?? '', done: false })) };
+  return { exId, sets: Array.from({ length: n }, () => ({ w: e.bwOnly ? 0 : rec.weight ?? '', r: rec.reps ?? '', done: false })) };
 }
 
 function startSession(tplKey) {
@@ -532,7 +636,7 @@ function renderTraining() {
   if (!s) { go('home'); return; }
   const plan = db.plan();
   const { goal, level } = goalOf();
-  const title = (s.templateId && plan?.templates[s.templateId]?.name) || 'Freies Training';
+  const title = sessionName(s);
   const total = s.entries.reduce((a, e) => a + e.sets.length, 0);
   const done = s.entries.reduce((a, e) => a + e.sets.filter(x => x.done).length, 0);
   const scroll = window.scrollY;
@@ -561,7 +665,7 @@ function renderTraining() {
   const t0 = new Date(s.date).getTime();
   const tick = () => { const m = Math.floor((Date.now() - t0) / 1000); const el = $('#elapsed'); if (el) el.textContent = `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; };
   tick(); timers.push(setInterval(tick, 1000));
-  if (prefs.restTimer && s.rest && !s.rest.end) showRest(s); else stopRest();
+  if (prefs.restTimer && s.rest && !s.rest.end) showRest(s); else { stopRest(); syncLockAudio(s); }
 
   $('#back').onclick = () => go('home');
   $('#ttoggle').onclick = () => {
@@ -573,7 +677,7 @@ function renderTraining() {
     ids.forEach(id => { const en = newEntry(id); if (s.lighter) lightenEntry(en); s.entries.push(en); }); db.saveSession(s); renderTraining();
     requestAnimationFrame(() => $$('.ex-block').pop()?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
   }, s.entries.map(e => e.exId), 'Hinzufügen', true);
-  $('#discard').onclick = () => { if (confirm('Training wirklich verwerfen? Die Einträge dieser Einheit werden gelöscht.')) { db.deleteSession(s.id); stopRest(); go('home'); } };
+  $('#discard').onclick = () => { if (confirm('Training wirklich verwerfen? Die Einträge dieser Einheit werden gelöscht.')) { db.deleteSession(s.id); stopRest(); stopLockAudio(); go('home'); } };
   $('#finish').onclick = () => finishSession(s);
   $('#lighter')?.addEventListener('click', () => { s.entries.forEach(lightenEntry); s.lighter = true; db.saveSession(s); toast('Gewichte um ca. 10 % reduziert'); renderTraining(); });
   $('#ckOpen')?.addEventListener('click', () => checkSheet(todayKey(), renderTraining));
@@ -587,6 +691,13 @@ function renderTraining() {
     if (f === 'w') carryWeight(ei, si, old);
     db.saveSession(s);
   };
+  // iPhone: Nach dem Tippen bleibt ein „Rückgängig“-Speicher am Eingabefeld hängen. Schüttelt man das
+  // Handy (passiert beim Training ständig), fragt iOS „Eingabe widerrufen?“. Ein frisches Feld hat
+  // keinen Verlauf – darum das Feld nach der Eingabe durch eine Kopie ersetzen.
+  blocks.addEventListener('change', e => {
+    const inp = e.target.closest('input[data-f]'); if (!inp) return;
+    const fresh = inp.cloneNode(); fresh.value = inp.value; inp.replaceWith(fresh);
+  });
   // Gewicht gilt auch für die folgenden, noch offenen Arbeitssätze mit demselben bisherigen Gewicht
   const carryWeight = (ei, si, old) => {
     const sets = s.entries[ei].sets; const cur = sets[si];
@@ -600,6 +711,7 @@ function renderTraining() {
   };
   blocks.onclick = e => {
     const b = e.target.closest('button[data-a]'); if (!b) return;
+    if (document.activeElement?.matches('input')) document.activeElement.blur();
     const { a, ei, si, f } = b.dataset;
     const entry = s.entries[ei]; const exObj = ex(entry.exId);
     if (a === 'inc' || a === 'dec') {
@@ -621,7 +733,7 @@ function renderTraining() {
           if (sec > 0 && sec < 15 * 60) set.rest = sec;
         }
         delete s.rest;
-        if (prefs.restTimer && exObj.type !== 'cardio') s.rest = { at: Date.now(), target: exerciseTargets(exObj, goal, level).rest };
+        if (prefs.restTimer && exObj.type !== 'cardio') s.rest = { at: Date.now(), target: restFor(exObj, goal, level), exId: entry.exId };
       } else { delete set.rest; delete set.at; }
       db.saveSession(s);
       if (set.rest || !set.done) { renderTraining(); return; }
@@ -630,7 +742,7 @@ function renderTraining() {
       const blk = b.closest('.ex-block'); blk.classList.toggle('complete', entry.sets.every(x => x.done));
       const d = s.entries.reduce((x, en) => x + en.sets.filter(y => y.done).length, 0);
       $('#prog').style.width = `${d / s.entries.reduce((x, en) => x + en.sets.length, 0) * 100}%`;
-      if (s.rest) showRest(s); else stopRest();
+      if (s.rest) showRest(s); else { stopRest(); syncLockAudio(s); }
     } else if (a === 'addset') {
       const last = entry.sets[entry.sets.length - 1] || {};
       entry.sets.push(exObj.type === 'cardio' ? { min: last.min ?? '', lvl: last.lvl ?? '', done: false } : { w: last.w ?? '', r: last.r ?? '', done: false });
@@ -662,8 +774,53 @@ function renderTraining() {
       plateauSheet(s, Number(ei));
     } else if (a === 'info') {
       exerciseSheet(entry.exId);
+    } else if (a === 'rest') {
+      restSheet(entry.exId, s);
     }
   };
+}
+
+// Pausenzeit fest einstellen – bleibt, bis man sie wieder ändert (kurze Pausen zwischendurch ändern nichts)
+function restSheet(exId, s = null) {
+  const e = exId ? ex(exId) : null;
+  const { goal, level } = goalOf();
+  const cfg = restCfg();
+  let scope = e && cfg.ex?.[exId] ? 'ex' : 'all';
+  const auto = e ? exerciseTargets(e, goal, level).rest : null;
+  const OPTS = [30, 45, 60, 75, 90, 120, 150, 180, 240, 300];
+  const cur = () => scope === 'ex' ? cfg.ex?.[exId] : cfg.all;
+  const draw = body => {
+    $$('[data-scope]', body).forEach(b => b.classList.toggle('on', b.dataset.scope === scope));
+    $$('[data-rs]', body).forEach(b => b.classList.toggle('on', Number(b.dataset.rs) === (cur() || 0)));
+    $('#rsauto', body).textContent = scope === 'ex' ? 'Wie bei allen Übungen' : `Automatisch${auto ? ` (${fmtSec(auto)} min bei dieser Übung)` : ' (je nach Übung und Ziel)'}`;
+  };
+  openSheet(`<div class="sheet-grip"></div>
+    <p class="eyebrow">Pausen-Timer</p><h2 class="h-display h-lg" style="margin-bottom:8px">Pausenzeit</h2>
+    <p class="small muted" style="margin:0 0 14px">Die gewählte Zeit bleibt, bis du sie hier änderst – auch wenn du zwischendurch mal kürzer oder länger pausierst.</p>
+    ${e ? `<div class="seg" style="margin-bottom:12px"><button data-scope="all">Alle Übungen</button><button data-scope="ex">Nur ${esc(e.name)}</button></div>` : ''}
+    <div class="rest-grid">${OPTS.map(v => `<button class="chip" data-rs="${v}">${fmtSec(v)}</button>`).join('')}</div>
+    <button class="btn btn-ghost btn-block" data-rs="0" id="rsauto" style="margin-top:10px"></button>
+    <button class="toggle-row section" id="rslock" aria-pressed="${!!prefs.lockTimer}"><span><b>Auf dem Sperrbildschirm</b><span class="small muted" style="display:block">Restzeit wie ein Musiktitel auf dem Sperrbildschirm, Signalton am Ende – auch bei gesperrtem Handy. Unterbricht dabei Musik aus anderen Apps.</span></span><span class="switch ${prefs.lockTimer ? 'on' : ''}"></span></button>`, body => {
+    draw(body);
+    $('#rslock', body).onclick = e => {
+      prefs.lockTimer = !prefs.lockTimer; savePrefs();
+      e.currentTarget.setAttribute('aria-pressed', prefs.lockTimer); $('.switch', e.currentTarget).classList.toggle('on', prefs.lockTimer);
+      if (s) syncLockAudio(s);
+      toast(prefs.lockTimer ? 'Ab der nächsten Pause auf dem Sperrbildschirm' : 'Sperrbildschirm-Anzeige aus');
+    };
+    $$('[data-scope]', body).forEach(b => b.onclick = () => { scope = b.dataset.scope; draw(body); });
+    $$('[data-rs]', body).forEach(b => b.onclick = () => {
+      const v = Number(b.dataset.rs) || null;
+      const next = { ...cfg, ex: { ...(cfg.ex || {}) } };
+      if (scope === 'ex') { if (v) next.ex[exId] = v; else delete next.ex[exId]; } else next.all = v;
+      db.setSetting('rest', next); Object.assign(cfg, next);
+      // laufende Pause sofort anpassen
+      if (s?.rest && !s.rest.end) { const ro = ex(s.rest.exId); if (ro) { s.rest.target = restFor(ro, goal, level); db.saveSession(s); } }
+      closeSheet();
+      toast(v ? `Pause: ${fmtSec(v)} min${scope === 'ex' ? ` für ${e.name}` : ''}` : 'Pause wieder automatisch');
+      if (route.last === 'training') renderTraining();
+    });
+  });
 }
 
 function entryHtml(e, i, s, goal, level) {
@@ -675,9 +832,10 @@ function entryHtml(e, i, s, goal, level) {
   const cardio = exObj.type === 'cardio';
   const badge = { up: 'Steigern', hold: 'Halten', down: 'Anpassen', start: 'Neu', comeback: 'Wieder rein' }[rec.kind];
   const lastTxt = last ? `Letztes Mal <b>${fmtDate(last.date)}</b>: <b>${esc(setsSummary(last.sets, exObj))}</b>` : 'Noch keine Werte';
-  const targetTxt = cardio ? '' : `<div class="small muted" style="margin-top:4px">Ziel: ${rec.sets || ''} × ${rec.repMin}–${rec.repMax} ${exObj.hold ? 's halten' : 'Wdh'} · ${rec.rest} s Pause</div>`;
+  const restSec = cardio ? 0 : restFor(exObj, goal, level);
+  const targetTxt = cardio ? '' : `<div class="small muted" style="margin-top:4px">Ziel: ${rec.sets || ''} × ${rec.repMin}–${rec.repMax} ${exObj.hold ? 's halten' : 'Wdh'}${exObj.bwOnly ? ' · Eigengewicht' : ''} · <button class="rest-link" data-a="rest" data-ei="${i}">${fmtSec(restSec)} min Pause ✎</button></div>`;
   const f1 = cardio ? 'min' : 'w', f2 = cardio ? 'lvl' : 'r';
-  const l1 = cardio ? 'Minuten' : exObj.hold ? 'Zusatz kg' : 'Gewicht kg', l2 = cardio ? 'Stufe' : exObj.hold ? 'Sekunden' : 'Wdh';
+  const l1 = cardio ? 'Minuten' : exObj.bwOnly ? 'Last' : exObj.hold ? 'Zusatz kg' : 'Gewicht kg', l2 = cardio ? 'Stufe' : exObj.hold ? 'Sekunden' : 'Wdh';
   const note = db.note(e.exId);
   const pl = cardio ? null : plateau(exObj, hist);
   const showPl = pl && !['start', 'comeback', 'up'].includes(rec.kind) && !e.light && (prefs.plateauSeen || {})[e.exId] !== hist[0]?.date;
@@ -695,7 +853,7 @@ function entryHtml(e, i, s, goal, level) {
       <div class="set-head"><span>#</span><span style="text-align:center">${l1}</span><span style="text-align:center">${l2}</span><span></span></div>
       ${e.sets.map((st, si) => `${st.rest ? `<div class="rest-note">${ICON.clock} ${fmtSec(st.rest)} min Pause</div>` : ''}<div class="set-row ${st.done ? 'done' : ''}">
         ${cardio ? `<span class="set-no">${si + 1}</span>` : `<button class="set-no ${st.warm ? 'warm' : ''}" data-a="warm" data-ei="${i}" data-si="${si}" aria-label="Satz ${si + 1}: als Aufwärmsatz markieren" aria-pressed="${!!st.warm}">${st.warm ? 'A' : ++workNo}</button>`}
-        ${stepper(i, si, f1, st[f1])}
+        ${exObj.bwOnly ? '<span class="bw-cell">Eigen­gewicht</span>' : stepper(i, si, f1, st[f1])}
         ${stepper(i, si, f2, st[f2])}
         <button class="check ${st.done ? 'on' : ''}" data-a="done" data-ei="${i}" data-si="${si}" aria-label="Satz ${si + 1} erledigt">${ICON.check}</button>
       </div>`).join('')}
@@ -725,7 +883,7 @@ function showRest(s) {
   stopRest();
   const el = document.createElement('div');
   el.className = 'rest-timer'; el.id = 'rest';
-  el.innerHTML = `<div><div class="small" style="font-weight:700">Pause · Ziel ${fmtSec(s.rest.target)} min</div><div class="t" id="rt"></div></div><div class="bar"><i id="rb"></i></div><button id="rend">Pause beenden</button>`;
+  el.innerHTML = `<div><button class="small rest-target" id="rtarget" style="font-weight:700">Pause · Ziel ${fmtSec(s.rest.target)} min ✎</button><div class="t" id="rt"></div></div><div class="bar"><i id="rb"></i></div><button id="rend">Pause beenden</button>`;
   document.body.appendChild(el);
   let buzzed = Date.now() - s.rest.at >= s.rest.target * 1000;
   const upd = () => {
@@ -735,10 +893,56 @@ function showRest(s) {
     el.classList.toggle('over', sec >= s.rest.target);
     if (!buzzed && sec >= s.rest.target) { buzzed = true; navigator.vibrate?.([200, 100, 200]); toast('Pause geschafft – nächster Satz'); }
   };
-  $('#rend', el).onclick = () => { s.rest.end = Date.now(); db.saveSession(s); stopRest(); toast(`Pause: ${fmtSec((s.rest.end - s.rest.at) / 1000)} min`); };
+  $('#rend', el).onclick = () => { s.rest.end = Date.now(); db.saveSession(s); stopRest(); syncLockAudio(s); toast(`Pause: ${fmtSec((s.rest.end - s.rest.at) / 1000)} min`); };
+  $('#rtarget', el).onclick = () => restSheet(s.rest.exId, s);
   upd(); restTimer = setInterval(upd, 250);
+  syncLockAudio(s);
 }
 function stopRest() { clearInterval(restTimer); $('#rest')?.remove(); }
+
+// ---------- Pausen-Timer auf dem Sperrbildschirm ----------
+// Web-Apps dürfen auf dem iPhone keine eigene Sperrbildschirm-Anzeige setzen. Was geht: eine stille
+// Tonspur in Länge der Pause abspielen. Sie erscheint wie Musik auf dem Sperrbildschirm (mit
+// Restzeit-Balken) und endet mit einem Signalton – auch wenn das Handy gesperrt ist.
+let lockAudio = null;
+function restWav(sec) {
+  const rate = 8000, tail = 1.6, n = Math.round((sec + tail) * rate);
+  const buf = new ArrayBuffer(44 + n), v = new DataView(buf);
+  const str = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  str(0, 'RIFF'); v.setUint32(4, 36 + n, true); str(8, 'WAVE'); str(12, 'fmt '); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true); v.setUint32(28, rate, true);
+  v.setUint16(32, 1, true); v.setUint16(34, 8, true); str(36, 'data'); v.setUint32(40, n, true);
+  const pcm = new Uint8Array(buf, 44); pcm.fill(128);
+  const start = Math.round(sec * rate);
+  for (let i = start; i < n; i++) { const t = (i - start) / rate; if (t % 0.5 < 0.28) pcm[i] = 128 + Math.round(72 * Math.sin(2 * Math.PI * 880 * t)); }
+  return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+}
+function stopLockAudio() {
+  if (!lockAudio) return;
+  lockAudio.a.pause(); URL.revokeObjectURL(lockAudio.url); lockAudio = null;
+  if ('mediaSession' in navigator) { navigator.mediaSession.metadata = null; navigator.mediaSession.playbackState = 'none'; }
+}
+function syncLockAudio(s) {
+  const want = prefs.lockTimer && prefs.restTimer && s?.rest && !s.rest.end;
+  const key = want ? `${s.rest.at}:${s.rest.target}` : null;
+  if (lockAudio?.key === key) return;
+  stopLockAudio();
+  if (!want) return;
+  const remain = s.rest.target - (Date.now() - s.rest.at) / 1000;
+  if (remain < 3) return;
+  const url = restWav(remain), a = new Audio(url);
+  a.setAttribute('playsinline', '');
+  lockAudio = { key, a, url };
+  a.onended = () => { if (lockAudio?.a === a) stopLockAudio(); };
+  a.play().catch(() => { if (lockAudio?.a === a) stopLockAudio(); });
+  if ('mediaSession' in navigator) {
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({ title: `Pause · ${fmtSec(s.rest.target)} min`, artist: ex(s.rest.exId)?.name || 'Gymlog', album: 'Gymlog Pausen-Timer', artwork: [{ src: 'icon-192.png', sizes: '192x192', type: 'image/png' }] });
+      navigator.mediaSession.setActionHandler('pause', () => stopLockAudio());
+      navigator.mediaSession.setActionHandler('stop', () => stopLockAudio());
+    } catch { /* ältere Browser */ }
+  }
+}
 
 function finishSession(s) {
   const done = s.entries.reduce((a, e) => a + e.sets.filter(x => x.done).length, 0);
@@ -746,7 +950,7 @@ function finishSession(s) {
   s.entries = s.entries.filter(e => e.sets.some(x => x.done));
   s.finished = true; s.end = new Date().toISOString();
   db.saveSession(s);
-  stopRest();
+  stopRest(); stopLockAudio();
   const vol = s.entries.reduce((a, e) => a + e.sets.filter(isWork).reduce((b, x) => b + (x.w || 0) * (x.r || 0), 0), 0);
   const mins = Math.round((new Date(s.end) - new Date(s.date)) / 60000);
   const prs = s.entries.filter(e => {
@@ -771,21 +975,28 @@ function renderUebungen() {
     <div class="search-wrap">${ICON.search}<input class="search" id="q" placeholder="Beinpresse" value="${esc(exQuery)}" autocomplete="off" aria-label="Übung suchen"></div>
     <div class="chips" id="chips">
       <button class="chip ${exFilter === 'alle' ? 'on' : ''}" data-g="alle">Alle</button>
+      <button class="chip ${exFilter === 'fav' ? 'on' : ''}" data-g="fav">★ Favoriten</button>
       ${Object.entries(GROUPS).map(([k, g]) => `<button class="chip ${exFilter === k ? 'on' : ''}" data-g="${k}"><span class="dot" style="background:${g.color}"></span>${g.label}</button>`).join('')}
     </div>
     <div class="grid2 section" id="exgrid" style="margin-top:14px"></div>`;
   bindTop();
   const draw = () => {
     const q = exQuery.toLowerCase();
-    const list = allExercises().filter(e => (exFilter === 'alle' || e.group === exFilter) && e.name.toLowerCase().includes(q));
-    $('#exgrid').innerHTML = list.map(e => {
+    const favs = favExIds();
+    const list = allExercises().filter(e => (exFilter === 'alle' || (exFilter === 'fav' ? favs.includes(e.id) : e.group === exFilter)) && e.name.toLowerCase().includes(q))
+      .sort((a, b) => favs.includes(b.id) - favs.includes(a.id));
+    if (!$('#exgrid')) return;
+    $('#exgrid').innerHTML = (exFilter === 'fav' && !list.length ? '<p class="muted small" style="grid-column:1/-1">Noch keine Favoriten. Tippe auf den Stern bei einer Übung – sie steht dann hier und in der Übungsauswahl ganz oben.</p>' : '') + list.map(e => {
       const cur = currentLabel(e);
       const g = GROUPS[e.group];
-      return `<button class="ex-card" data-id="${e.id}">${img(e)}<span class="grp" style="background:${g.color}">${g.label}</span>${cur ? `<span class="cur">${esc(cur.main)}</span>` : ''}<div class="meta"><div class="name">${esc(e.name)}</div>${cur ? `<div class="last">${esc(cur.sub)}</div>` : ''}</div></button>`;
+      const fav = favs.includes(e.id);
+      return `<div class="ex-card-wrap"><button class="ex-card" data-id="${e.id}">${img(e)}<span class="grp" style="background:${g.color}">${g.label}</span>${cur ? `<span class="cur">${esc(cur.main)}</span>` : ''}<div class="meta"><div class="name">${esc(e.name)}</div>${cur ? `<div class="last">${esc(cur.sub)}</div>` : ''}</div></button><button class="card-star ${fav ? 'on' : ''}" data-fav="${e.id}" aria-label="${esc(e.name)} als Favorit" aria-pressed="${fav}">${ICON.star}</button></div>`;
     }).join('') + `<button class="ex-card add" id="addcustom"><div style="text-align:center">${ICON.plus}<div class="small" style="margin-top:6px">Eigene Übung</div></div></button>`;
     $$('#exgrid [data-id]').forEach(b => b.onclick = () => exerciseSheet(b.dataset.id));
+    $$('#exgrid [data-fav]').forEach(b => b.onclick = () => { toggleFavEx(b.dataset.fav); draw(); });
     $('#addcustom').onclick = customExerciseSheet;
   };
+  renderUebungen.draw = draw;
   $('#q').oninput = e => { exQuery = e.target.value; draw(); };
   $$('#chips button').forEach(b => b.onclick = () => { exFilter = b.dataset.g; $$('#chips button').forEach(x => x.classList.toggle('on', x === b)); draw(); });
   draw();
@@ -799,7 +1010,7 @@ function exerciseSheet(id) {
   const best = e.type === 'cardio' ? null : Math.max(0, ...hist.flatMap(h => h.sets.map(s => s.w || 0)));
   const active = db.activeSession();
   openSheet(`
-    <div class="sheet-hero">${img(e)}<button class="icon-btn close" data-close aria-label="Schließen">${ICON.x}</button></div>
+    <div class="sheet-hero">${img(e)}<button class="icon-btn fav-btn ${isFavEx(id) ? 'on' : ''}" id="efav" aria-label="Favorit" aria-pressed="${isFavEx(id)}">${ICON.star}</button><button class="icon-btn close" data-close aria-label="Schließen">${ICON.x}</button></div>
     <span class="tag" style="background:${GROUPS[e.group].color}">${GROUPS[e.group].label}${e.equip ? ` · ${esc(e.equip)}` : ''}</span>
     <h2 class="h-display h-xl" style="margin:10px 0 14px">${esc(e.name)}</h2>
     ${(() => { const ms = Object.entries(musclesOf(e)).sort((a, b) => b[1] - a[1]); const r = recoveryByMuscle(); return ms.length ? `<div class="mus-chips">${ms.map(([m, w]) => `<button class="mus-chip ${w >= 1 ? 'main' : ''}" data-mus="${m}"><span class="rdot" style="background:${recColor(r[m].pct)}"></span>${MUSCLES[m].label}</button>`).join('')}</div>` : ''; })()}
@@ -811,12 +1022,28 @@ function exerciseSheet(id) {
         ? `<div><b>${t.sets}</b><span>Sätze</span></div><div><b>${t.repMin}–${t.repMax}</b><span>Sekunden</span></div><div><b>${(() => { const b = Math.max(0, ...hist.flatMap(h => h.sets.map(s => s.r || 0))); return b ? `${b} s` : '–'; })()}</b><span>Bestzeit</span></div>`
         : `<div><b>${t.sets}</b><span>Sätze</span></div><div><b>${t.repMin}–${t.repMax}</b><span>Wdh</span></div><div><b>${best ? fmtKg(best) : '–'}</b><span>Bestwert kg</span></div>`}
     </div>
+    ${e.type !== 'cardio' ? `<button class="toggle-row" id="ebw" aria-pressed="${!!e.bwOnly}" style="margin-top:12px"><span><b>Nur mit Eigengewicht</b><span class="small muted" style="display:block">Ohne Gewichtsfeld – der Coach steigert über Wiederholungen${e.hold ? ' bzw. Haltezeit' : ''} statt Kilos</span></span><span class="switch ${e.bwOnly ? 'on' : ''}"></span></button>` : ''}
     ${hist.length > 1 && e.type !== 'cardio' ? `<div class="section card">${lineChart(hist.slice().reverse().map(h => ({ x: h.date, y: Math.max(...h.sets.map(s => (e.hold ? s.r : s.w) || 0)) })))}</div>` : ''}
     <div class="section"><p class="eyebrow">Verlauf</p>
       ${hist.length ? hist.slice(0, 8).map(h => `<div class="pr-row" style="grid-template-columns:70px 1fr"><span class="muted small">${fmtDate(h.date)}</span><span>${esc(setsSummary(h.sets, e))}</span></div>`).join('') : '<p class="muted small">Noch keine Einträge. Nach dem ersten Training siehst du hier deinen Verlauf.</p>'}
     </div>
     ${active && !active.entries.some(x => x.exId === id) ? `<button class="btn btn-lime btn-block section" id="addto">${ICON.plus} Zum laufenden Training</button>` : ''}`, body => {
     $('#enote', body).onclick = () => noteSheet(id, () => exerciseSheet(id));
+    $('#efav', body).onclick = ev => {
+      const on = toggleFavEx(id); const b = ev.currentTarget;
+      b.classList.toggle('on', on); b.setAttribute('aria-pressed', on);
+      toast(on ? 'Als Favorit markiert' : 'Kein Favorit mehr');
+      if (route.last === 'uebungen') renderUebungen.draw?.();
+    };
+    $('#ebw', body)?.addEventListener('click', ev => {
+      const on = !isBwOnly(id); setBwOnly(id, on);
+      const b = ev.currentTarget; b.setAttribute('aria-pressed', on); $('.switch', b).classList.toggle('on', on);
+      // Im laufenden Training die noch offenen Sätze anpassen
+      const act = db.activeSession(); const en = act?.entries.find(x => x.exId === id);
+      if (en && on) { en.sets.forEach(x => { if (!x.done) x.w = 0; }); db.saveSession(act); }
+      toast(on ? 'Nur Eigengewicht – ohne Gewichtsfeld' : 'Mit Gewicht');
+      if (route.last === 'training') renderTraining();
+    });
     bindRecovery(body);
     $('#addto', body)?.addEventListener('click', () => {
       active.entries.push(newEntry(id)); db.saveSession(active); closeSheet(); go('training');
@@ -862,7 +1089,7 @@ function exercisePicker(onPick, exclude = [], cta = 'Hinzufügen', single = fals
     <div class="row between" style="margin-bottom:12px"><h2 class="h-display h-lg">${single ? 'Was machst du jetzt?' : 'Übungen wählen'}</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
     <div class="search-wrap">${ICON.search}<input class="search" id="pq" placeholder="Latzug" autocomplete="off" aria-label="Übung suchen"></div>
     ${single && tiredList.length ? `<p class="small muted rec-hint">Erholt sich noch: ${tiredList.map(m => `<span class="nowrap"><span class="rdot" style="background:${recColor(mrec[m].pct)}"></span>${MUSCLES[m].label} ${mrec[m].pct} %</span>`).join(', ')}<br>Alles andere ist erholt.</p>` : ''}
-    <div class="chips" id="pchips"><button class="chip on" data-g="alle">Alle</button>${Object.entries(GROUPS).map(([k, v]) => `<button class="chip" data-g="${k}"><span class="dot" style="background:${v.color}"></span>${v.label}${grec[k] && grec[k].pct < 100 ? `<span class="chip-rec" style="color:${recColor(grec[k].pct)}">${grec[k].pct} %</span>` : ''}</button>`).join('')}</div>
+    <div class="chips" id="pchips"><button class="chip on" data-g="alle">Alle</button>${favExIds().length ? '<button class="chip" data-g="fav">★ Favoriten</button>' : ''}${Object.entries(GROUPS).map(([k, v]) => `<button class="chip" data-g="${k}"><span class="dot" style="background:${v.color}"></span>${v.label}${grec[k] && grec[k].pct < 100 ? `<span class="chip-rec" style="color:${recColor(grec[k].pct)}">${grec[k].pct} %</span>` : ''}</button>`).join('')}</div>
     <div class="grid3 ${single ? 'single' : ''}" id="plist"></div>
     ${single ? '' : '<div class="picker-foot"><button class="btn btn-lime btn-block" id="pgo"></button></div>'}`, body => {
     const foot = () => {
@@ -873,13 +1100,15 @@ function exercisePicker(onPick, exclude = [], cta = 'Hinzufügen', single = fals
     };
     const draw = () => {
       const q = $('#pq', body).value.toLowerCase();
-      $('#plist', body).innerHTML = allExercises().filter(e => !exclude.includes(e.id) && (g === 'alle' || e.group === g) && e.name.toLowerCase().includes(q))
+      const favs = favExIds();
+      $('#plist', body).innerHTML = allExercises().filter(e => !exclude.includes(e.id) && (g === 'alle' || (g === 'fav' ? favs.includes(e.id) : e.group === g)) && e.name.toLowerCase().includes(q))
+        .sort((a, b) => favs.includes(b.id) - favs.includes(a.id))
         .map(e => {
           const cur = currentLabel(e);
           const n = picked.indexOf(e.id) + 1;
           const r = exerciseRecovery(e, mrec);
           return `<button class="pick ${n ? 'on' : ''}" data-id="${e.id}">${img(e)}<span class="pick-n">${n || ''}</span>${r !== null && r < 90 ? `<span class="pick-rec" style="background:${recColor(r)}" title="Hauptmuskel zu ${r} % erholt">${r} %</span>` : ''}
-            <span class="pick-name">${esc(e.name)}</span>
+            <span class="pick-name">${favs.includes(e.id) ? '<span class="lime">★</span> ' : ''}${esc(e.name)}</span>
             <span class="pick-cur">${cur ? `<b>${esc(cur.main)}</b> ${esc(cur.sub)}` : '<span class="muted">Noch nicht gemacht</span>'}</span></button>`;
         }).join('');
       $$('#plist [data-id]', body).forEach(b => b.onclick = () => {
@@ -935,6 +1164,8 @@ function shrinkImage(file, max) {
 // ---------- Plan ----------
 function renderPlan() {
   const plan = db.plan();
+  const tab = planTab || (plan || !myPlans().length ? 'woche' : 'eigene');
+  if (tab === 'eigene') return renderMyPlans();
   if (!plan || renderPlan.wizard) return renderWizard(plan);
   const g = GOALS[plan.goal];
   const ti = todayIdx();
@@ -942,6 +1173,7 @@ function renderPlan() {
   const iso = exerciseTargets({ type: 'kraft' }, plan.goal, plan.level);
   view.innerHTML = `
     ${topBar('Dein Plan', `${plan.days} Tage · ${LEVELS[plan.level].label}`)}
+    ${planSeg('woche')}
     <div class="hero hero-rest" style="min-height:0">
       <span class="tag">Ziel</span>
       <h2 class="h-display h-xl" style="margin:10px 0 6px">${g.label}</h2>
@@ -969,7 +1201,7 @@ function renderPlan() {
       <div class="stack">${Object.values(plan.templates).map(t => `<button class="card row between" data-tpl="${t.id}" style="text-align:left"><div><div class="tn h-display h-md">${esc(t.name)}</div><div class="small muted">${t.items.map(x => esc(ex(x.exId)?.name)).join(' · ')}</div></div>${ICON.edit}</button>`).join('')}</div>
     </div>
     <button class="btn btn-ghost btn-block section" id="replan">Ziel oder Tage ändern</button>`;
-  bindTop();
+  bindTop(); bindPlanSeg();
   $$('[data-day]').forEach(b => b.onclick = () => daySheet(Number(b.dataset.day)));
   $$('[data-tpl]').forEach(b => b.onclick = () => templateSheet(b.dataset.tpl));
   $('#replan').onclick = () => { renderPlan.wizard = true; renderPlan(); };
@@ -980,6 +1212,7 @@ function renderWizard(existing) {
   const draw = () => {
     view.innerHTML = `
       ${topBar('Plan<br><span class="lime">erstellen</span>', 'In drei Schritten')}
+      ${existing ? '' : `${planSeg('woche')}<p class="small muted" style="margin:-6px 0 16px">Wochenplan mit festen Tagen und Coach-Vorschlägen – oder unter „Eigene Pläne“ selbst zusammenstellen, ohne festen Tag.</p>`}
       <p class="eyebrow">1 · Dein Ziel</p>
       <div class="goal-grid">${Object.entries(GOALS).map(([k, g]) => `<button class="goal ${st.goal === k ? 'on' : ''}" data-goal="${k}"><span class="t">${g.label}</span><span class="s">${g.short}</span></button>`).join('')}</div>
       <div class="info-box section" style="margin-top:12px">${esc(GOALS[st.goal].tip)}</div>
@@ -992,7 +1225,7 @@ function renderWizard(existing) {
       <div class="err" id="werr" style="margin-top:8px"></div>
       <button class="btn btn-lime btn-block" id="gen" style="margin-top:6px">Plan erstellen</button>
       ${existing ? '<button class="btn btn-block" id="cancel" style="background:transparent;margin-top:8px">Abbrechen</button>' : ''}`;
-    bindTop();
+    bindTop(); bindPlanSeg();
     $$('[data-goal]').forEach(b => b.onclick = () => { st.goal = b.dataset.goal; draw(); });
     $$('#lvl button').forEach(b => b.onclick = () => { st.level = b.dataset.v; draw(); });
     $$('#days button').forEach(b => b.onclick = () => {
@@ -1058,7 +1291,7 @@ let progEx = null, progTab = 'trainings';
 const isWork = x => x.done && !x.warm;
 const sessionVolume = s => s.entries.reduce((b, en) => b + en.sets.filter(isWork).reduce((c, x) => c + (x.w || 0) * (x.r || 0), 0), 0);
 const fmtTons = kg => `${(kg / 1000).toLocaleString('de-DE', { maximumFractionDigits: 1 })} t`;
-const sessionName = s => s.outdoor ? (ex(s.entries[0]?.exId)?.name || 'Draußen') : (s.templateId && db.plan()?.templates[s.templateId]?.name) || 'Freies Training';
+const sessionName = s => s.outdoor ? (ex(s.entries[0]?.exId)?.name || 'Draußen') : (s.templateId && db.plan()?.templates[s.templateId]?.name) || (s.myPlanId && myPlans().find(x => x.id === s.myPlanId)?.name) || 'Freies Training';
 const sessionMinutes = s => s.end ? Math.max(1, Math.round((new Date(s.end) - new Date(s.date)) / 60000)) : null;
 
 // ---------- Training draußen ----------
@@ -1852,6 +2085,7 @@ const RICON = {
   link: '<svg class="ico" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>',
   star: '<svg class="ico" viewBox="0 0 24 24"><path d="M12 3.8l2.5 5.2 5.7.8-4.1 4 1 5.6-5.1-2.7-5.1 2.7 1-5.6-4.1-4 5.7-.8z"/></svg>',
   share: '<svg class="ico" viewBox="0 0 24 24"><path d="M12 15V4M8 8l4-4 4 4M6 12v7a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-7"/></svg>',
+  filter: '<svg class="ico" viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg>',
 };
 
 async function loadRecipes(force = false) {
@@ -1866,21 +2100,76 @@ async function loadRecipes(force = false) {
 const recipeText = r => [r.title, r.subtitle, r.category, r.intro, ...(r.groups || []).flatMap(g => [g.name, ...g.items]), ...(r.tags || [])].join(' ').toLowerCase();
 const mainCat = r => (r.category || '').split('·')[0].trim();
 
+// Filter: Zeit, Ernährung, glutenfrei/laktosefrei, „ohne …“
+const recipeF = { time: 0, diet: '', gf: false, lf: false, avoid: [] };
+const TIMES = [20, 30, 45, 60];
+const isMyFav = r => favList(r).includes(myId());
+const isPartnerFav = r => favList(r).some(id => id !== myId());
+const dietOk = (r, want) => { const d = recipeDiet(r); return want === 'vegetarisch' ? d === 'vegan' || d === 'vegetarisch' : d === want; };
+function recipePass(r) {
+  if (r.kind === 'pdf' && (recipeF.time || recipeF.diet || recipeF.avoid.length)) return false;
+  if (recipeF.time) { const m = recipeMinutes(r); if (!m || m > recipeF.time) return false; }
+  if (recipeF.diet && !dietOk(r, recipeF.diet)) return false;
+  if (recipeF.gf && !r.glutenfree) return false;
+  if (recipeF.lf && !(r.lactosefree || recipeDiet(r) === 'vegan')) return false;
+  return recipeF.avoid.every(k => !recipeHas(r, k));
+}
+const activeFilters = () => [
+  recipeF.time && [`time`, `bis ${recipeF.time} Min.`],
+  recipeF.diet && ['diet', recipeF.diet === 'vegetarisch' ? 'Vegetarisch (inkl. vegan)' : DIETS[recipeF.diet]],
+  recipeF.gf && ['gf', 'Glutenfrei'], recipeF.lf && ['lf', 'Laktosefrei'],
+  ...recipeF.avoid.map(k => [`avoid:${k}`, AVOID[k].label]),
+].filter(Boolean);
+function clearFilter(k) {
+  if (k === 'time') recipeF.time = 0; else if (k === 'diet') recipeF.diet = ''; else if (k === 'gf' || k === 'lf') recipeF[k] = false;
+  else recipeF.avoid = recipeF.avoid.filter(x => `avoid:${x}` !== k);
+}
+function recipeFilterSheet() {
+  const draw = body => {
+    const n = allRecipes().filter(recipePass).length;
+    body.innerHTML = `<div class="sheet-grip"></div>
+      <div class="row between" style="margin-bottom:10px"><h2 class="h-display h-lg" style="margin:0">Filter</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+      <p class="eyebrow">Zeit insgesamt</p>
+      <div class="chip-row wrap">${[[0, 'egal'], ...TIMES.map(t => [t, `bis ${t} Min.`])].map(([v, l]) => `<button class="chip ${recipeF.time === v ? 'on' : ''}" data-ft="${v}">${l}</button>`).join('')}</div>
+      <p class="eyebrow section">Ernährung</p>
+      <div class="chip-row wrap">${[['', 'alles'], ['vegan', 'Vegan'], ['vegetarisch', 'Vegetarisch'], ['fisch', 'Mit Fisch'], ['fleisch', 'Mit Fleisch']].map(([v, l]) => `<button class="chip ${recipeF.diet === v ? 'on' : ''}" data-fd="${v}">${l}</button>`).join('')}</div>
+      <div class="chip-row wrap" style="margin-top:8px"><button class="chip ${recipeF.gf ? 'on' : ''}" data-fb="gf">Glutenfrei</button><button class="chip ${recipeF.lf ? 'on' : ''}" data-fb="lf">Laktosefrei</button></div>
+      <p class="eyebrow section">Ohne</p>
+      <div class="chip-row wrap">${Object.entries(AVOID).map(([k, a]) => `<button class="chip ${recipeF.avoid.includes(k) ? 'on' : ''}" data-fa="${k}">${a.label}</button>`).join('')}</div>
+      <p class="tiny-hint" style="margin-top:10px">„Ohne …“ und die Ernährung erkennt die App an den Zutaten. Glutenfrei und laktosefrei hakst du beim Bearbeiten eines Rezepts an. Die Zeit stammt aus „Gesamt“ bzw. Vorbereitung + Kochzeit.</p>
+      <button class="btn btn-lime btn-block section" data-close>${n} ${n === 1 ? 'Rezept' : 'Rezepte'} anzeigen</button>
+      ${activeFilters().length ? '<button class="btn btn-ghost btn-block" id="freset" style="margin-top:8px">Alle Filter zurücksetzen</button>' : ''}`;
+    const re = () => { draw(body); renderRezepte(); };
+    $$('[data-ft]', body).forEach(b => b.onclick = () => { recipeF.time = +b.dataset.ft; re(); });
+    $$('[data-fd]', body).forEach(b => b.onclick = () => { recipeF.diet = b.dataset.fd; re(); });
+    $$('[data-fb]', body).forEach(b => b.onclick = () => { recipeF[b.dataset.fb] = !recipeF[b.dataset.fb]; re(); });
+    $$('[data-fa]', body).forEach(b => b.onclick = () => { const k = b.dataset.fa; recipeF.avoid = recipeF.avoid.includes(k) ? recipeF.avoid.filter(x => x !== k) : [...recipeF.avoid, k]; re(); });
+    $('#freset', body)?.addEventListener('click', () => { Object.assign(recipeF, { time: 0, diet: '', gf: false, lf: false, avoid: [] }); re(); });
+  };
+  openSheet('', body => draw(body));
+}
+
 function renderRezepte() {
   const list = allRecipes();
   const q = recipeQuery.trim().toLowerCase();
   const cats = [...new Set(list.map(mainCat).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'de'));
-  if (recipeFilter !== 'alle' && recipeFilter !== 'fav' && !cats.includes(recipeFilter)) recipeFilter = 'alle';
-  const shown = list.filter(r => (recipeFilter === 'alle' || (recipeFilter === 'fav' ? r.fav : mainCat(r) === recipeFilter)) && (!q || q.split(/\s+/).every(w => recipeText(r).includes(w))))
-    .sort((a, b) => (b.fav - a.fav) || (a.title || '').localeCompare(b.title || '', 'de'));
   const partner = isPaired() ? partnerState().data?.name : null;
+  const hasPartnerFav = list.some(isPartnerFav);
+  if (!['alle', 'fav', 'pfav'].includes(recipeFilter) && !cats.includes(recipeFilter)) recipeFilter = 'alle';
+  if (recipeFilter === 'pfav' && !hasPartnerFav) recipeFilter = 'alle';
+  const catOk = r => recipeFilter === 'alle' || (recipeFilter === 'fav' ? isMyFav(r) : recipeFilter === 'pfav' ? isPartnerFav(r) : mainCat(r) === recipeFilter);
+  const shown = list.filter(r => catOk(r) && recipePass(r) && (!q || q.split(/\s+/).every(w => recipeText(r).includes(w))))
+    .sort((a, b) => (isMyFav(b) - isMyFav(a)) || (a.title || '').localeCompare(b.title || '', 'de'));
+  const af = activeFilters();
   view.innerHTML = `${topBar('Rezepte', `${list.length} ${list.length === 1 ? 'Rezept' : 'Rezepte'}${partner ? ` · gemeinsam mit ${esc(partner)}` : ''}`)}
     ${recipeErr && RECIPE_ERR[recipeErr] && recipeErr !== 'offline' ? `<div class="info-box" style="margin-bottom:12px">${esc(RECIPE_ERR[recipeErr])}</div>` : ''}
     <div class="row" style="gap:8px;margin-bottom:10px">
       <input id="rq" class="input" style="flex:1;min-width:0" type="search" placeholder="Rezept oder Zutat suchen" value="${esc(recipeQuery)}" autocomplete="off">
+      ${list.length ? `<button class="btn btn-ghost r-filterbtn ${af.length ? 'on' : ''}" id="rfilter" aria-label="Filter">${RICON.filter}${af.length ? `<span class="r-fcount">${af.length}</span>` : ''}</button>` : ''}
       <button class="btn btn-lime" id="radd" style="height:48px;padding:0 16px">${ICON.plus} Neu</button>
     </div>
-    ${list.length ? `<div class="chip-row" id="rcats">${[['alle', 'Alle'], ['fav', '★ Favoriten'], ...cats.map(c => [c, c])].map(([k, l]) => `<button class="chip ${recipeFilter === k ? 'on' : ''}" data-rc="${esc(k)}">${esc(l)}</button>`).join('')}</div>` : ''}
+    ${list.length ? `<div class="chip-row" id="rcats">${[['alle', 'Alle'], ['fav', partner ? '★ Meine' : '★ Favoriten'], ...(hasPartnerFav && partner ? [['pfav', `★ Go-To von ${partner}`]] : []), ...cats.map(c => [c, c])].map(([k, l]) => `<button class="chip ${recipeFilter === k ? 'on' : ''}" data-rc="${esc(k)}">${esc(l)}</button>`).join('')}</div>` : ''}
+    ${af.length ? `<div class="chip-row wrap r-active">${af.map(([k, l]) => `<button class="chip on" data-rf="${esc(k)}" aria-label="Filter ${esc(l)} entfernen">${esc(l)} ✕</button>`).join('')}</div>` : ''}
     <div class="stack" id="rlist">${shown.map(recipeCardHtml).join('') || (list.length
       ? '<p class="muted small" style="text-align:center;padding:24px 0">Nichts gefunden.</p>'
       : `<div class="empty"><div class="r-empty-ic">${RICON.book}</div><h2 class="h-display h-lg">Eure Rezeptsammlung</h2><p class="muted">Füge Links von Rezeptseiten ein – die App macht daraus ein Rezept im einheitlichen Layout. Eigene PDFs kannst du direkt hochladen.</p><button class="btn btn-lime" id="radd2">${ICON.plus} Erstes Rezept hinzufügen</button></div>`)}</div>`;
@@ -1888,6 +2177,8 @@ function renderRezepte() {
   const rq = $('#rq');
   rq.oninput = () => { recipeQuery = rq.value; const pos = rq.selectionStart; renderRezepte(); const n = $('#rq'); n.focus(); n.setSelectionRange(pos, pos); };
   $$('[data-rc]').forEach(b => b.onclick = () => { recipeFilter = b.dataset.rc; renderRezepte(); });
+  $$('[data-rf]').forEach(b => b.onclick = () => { clearFilter(b.dataset.rf); renderRezepte(); });
+  $('#rfilter')?.addEventListener('click', recipeFilterSheet);
   $('#radd').onclick = addRecipeSheet; $('#radd2')?.addEventListener('click', addRecipeSheet);
   $$('[data-rid]').forEach(b => b.onclick = () => recipeSheet(b.dataset.rid));
   $$('[data-rimg]').forEach(async el => { try { const u = await db.recipeFileUrl(el.dataset.rimg); if (u) el.style.backgroundImage = `url("${u}")`; } catch { /* Platzhalter bleibt */ } });
@@ -1895,11 +2186,15 @@ function renderRezepte() {
 }
 
 function recipeCardHtml(r) {
-  const meta = [mainCat(r), r.kind === 'pdf' ? 'PDF' : r.total, r.owner && r.owner !== myId() && r.by ? `von ${r.by}` : ''].filter(Boolean).join(' · ');
+  const min = r.kind === 'pdf' ? null : recipeMinutes(r);
+  const diet = r.kind === 'pdf' ? null : recipeDiet(r);
+  const meta = [mainCat(r), r.kind === 'pdf' ? 'PDF' : min ? `${min} Min.` : r.total, diet === 'vegan' || diet === 'vegetarisch' ? DIETS[diet] : '', r.glutenfree ? 'glutenfrei' : '', r.owner && r.owner !== myId() && r.by ? `von ${r.by}` : ''].filter(Boolean).join(' · ');
+  const pName = isPaired() ? partnerState().data?.name : null;
+  const badges = [isMyFav(r) && '<span class="r-fav on" title="Dein Favorit">★</span>', isPartnerFav(r) && pName && `<span class="r-gofav" title="Go-To von ${esc(pName)}">${esc(pName[0].toUpperCase())}★</span>`].filter(Boolean).join('');
   return `<button class="card r-card" data-rid="${esc(r.id)}">
     <span class="r-thumb ${r.image ? '' : 'none'}" ${r.image ? `data-rimg="${esc(r.image)}"` : ''}>${r.image ? '' : (r.kind === 'pdf' ? RICON.pdf : RICON.book)}</span>
     <span class="r-txt"><b>${esc(r.title || 'Ohne Titel')}</b>${r.subtitle ? `<span class="small muted ellipsis" style="display:block">${esc(r.subtitle)}</span>` : ''}<span class="small muted" style="display:block">${esc(meta)}${r.incomplete ? ' · <span class="lime">ergänzen</span>' : ''}</span></span>
-    ${r.fav ? '<span class="r-fav on">★</span>' : ''}
+    ${badges ? `<span class="r-badges">${badges}</span>` : ''}
   </button>`;
 }
 
@@ -1948,7 +2243,7 @@ async function recipeSheet(id) {
   const src = r.source?.url;
   openSheet(`<div class="sheet-grip"></div>
     <div class="row between" style="margin-bottom:8px">
-      <button class="icon-btn r-favbtn ${r.fav ? 'on' : ''}" id="rfav" aria-label="Favorit" aria-pressed="${!!r.fav}">${RICON.star}</button>
+      <button class="icon-btn r-favbtn ${isMyFav(r) ? 'on' : ''}" id="rfav" aria-label="Mein Favorit" aria-pressed="${isMyFav(r)}">${RICON.star}</button>
       <div class="row" style="gap:8px">
         ${r.kind === 'recipe' ? `<button class="icon-btn" id="rpdf" aria-label="Als PDF teilen oder speichern">${RICON.share}</button>` : ''}
         <button class="icon-btn" id="redit" aria-label="Bearbeiten">${ICON.edit}</button>
@@ -1959,7 +2254,15 @@ async function recipeSheet(id) {
       ${r.category ? `<p class="r-cat">${esc(r.category)}</p>` : ''}
       <h2 class="r-title">${esc(r.title || 'Ohne Titel')}${r.subtitle ? `<br>${esc(r.subtitle)}` : ''}</h2>
       ${r.intro ? `<p class="r-intro">${esc(r.intro)}</p>` : ''}
+      ${(() => {
+        if (r.kind === 'pdf') return '';
+        const pName = isPaired() ? partnerState().data?.name : null;
+        const d = recipeDiet(r);
+        const t = [d && DIETS[d], r.glutenfree && 'Glutenfrei', r.lactosefree && 'Laktosefrei', isPartnerFav(r) && pName && `★ Go-To von ${pName}`].filter(Boolean);
+        return t.length ? `<div class="r-tags">${t.map(x => `<span class="tag">${esc(x)}</span>`).join('')}</div>` : '';
+      })()}
       ${r.image ? '<div class="r-img" id="rimg"></div>' : ''}
+      ${(r.steps || []).length ? `<button class="btn btn-lime btn-block r-cookbtn" id="rcook">${ICON.cook} Kochmodus starten</button>` : ''}
       ${r.kind === 'pdf' ? `<div class="r-pdfbox">${RICON.pdf}<div><b>PDF-Rezept</b><span class="small muted" style="display:block">${r.by ? `hochgeladen von ${esc(r.by)}` : 'eigene Datei'}${r.createdAt ? ` · ${fmtDate(r.createdAt)}` : ''}</span></div></div>
         <button class="btn btn-lime btn-block" id="rconv" style="margin-top:12px">Als Rezept übernehmen</button><div style="margin-top:12px">${progressHtml('cprog')}</div>
         <p class="tiny-hint" style="margin-top:6px">Liest Zutaten, Schritte und Bild aus dem PDF. Das Original bleibt erhalten.</p>
@@ -1976,12 +2279,16 @@ async function recipeSheet(id) {
     </div>
     <button class="btn btn-block btn-danger section" id="rdel" style="background:transparent">Rezept löschen</button>`, body => {
     if (r.image) db.recipeFileUrl(r.image).then(u => { const el = $('#rimg', body); if (el && u) el.style.backgroundImage = `url("${u}")`; }).catch(() => {});
+    // Favorit pro Person: jede verbundene Person hat ihren eigenen Stern
     $('#rfav', body).onclick = async e => {
-      const btn = e.currentTarget; const upd = { ...r, fav: !r.fav };
-      btn.classList.toggle('on', upd.fav);
-      try { upsertLocal(await db.saveRecipe(upd)); Object.assign(r, upd); if (route.last === 'rezepte') renderRezepte(); }
-      catch (err) { btn.classList.toggle('on', r.fav); toast(recipeErrText(err)); }
+      const btn = e.currentTarget; const was = isMyFav(r);
+      const favBy = was ? favList(r).filter(x => x !== myId()) : [...favList(r), myId()];
+      const upd = { ...raw, favBy }; delete upd.fav;
+      btn.classList.toggle('on', !was); btn.setAttribute('aria-pressed', !was);
+      try { upsertLocal(await db.saveRecipe(upd)); r.favBy = favBy; delete r.fav; toast(was ? 'Kein Favorit mehr' : 'Zu deinen Favoriten'); if (route.last === 'rezepte') renderRezepte(); }
+      catch (err) { btn.classList.toggle('on', was); toast(recipeErrText(err)); }
     };
+    $('#rcook', body)?.addEventListener('click', () => cookMode(r, serv / (base || 1)));
     $('#redit', body).onclick = () => recipeEditor(r);
     // Portionsrechner: Mengen proportional umrechnen
     const setServ = n => {
@@ -2151,6 +2458,67 @@ async function persistRecipe(r, prev = null, step = () => {}) {
   return db.saveRecipe(out);
 }
 
+// ---------- Kochmodus ----------
+// Vollbild, Bildschirm bleibt an, Schritte wie eine Story durchtippen (ohne ablaufende Zeit).
+let wakeLock = null;
+async function keepAwake(on) {
+  try {
+    if (on && 'wakeLock' in navigator) { wakeLock = await navigator.wakeLock.request('screen'); }
+    else { await wakeLock?.release(); wakeLock = null; }
+  } catch { /* nicht unterstützt oder Energiesparmodus */ }
+}
+function cookMode(r, factor = 1) {
+  const slides = [
+    { kind: 'ingr' },
+    ...r.steps.map((s, i) => ({ kind: 'step', i, s })),
+    ...(r.remark || r.tip ? [{ kind: 'end' }] : []),
+  ];
+  let cur = 0, timer = null;
+  const el = document.createElement('div');
+  el.className = 'cook'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', `Kochmodus: ${r.title}`);
+  document.body.appendChild(el); document.body.classList.add('cooking');
+  const minsIn = t => { const m = String(t).match(/(\d+)(?:\s*[–-]\s*(\d+))?\s*(?:min|minuten)\b/i); return m ? +(m[2] || m[1]) : null; };
+  const slideHtml = sl => {
+    if (sl.kind === 'ingr') return `<p class="cook-eyebrow">Zutaten${factor !== 1 ? ' · umgerechnet' : ''}</p><h2 class="cook-title">${esc(r.title)}</h2><div class="r-ingr cook-ingr">${ingrHtml(r, factor)}</div>`;
+    if (sl.kind === 'end') return `<p class="cook-eyebrow">Zum Schluss</p>${r.remark ? `<div class="r-remark"><b>Anmerkung</b> · ${esc(r.remark)}</div>` : ''}${r.tip ? `<div class="r-tip"><b>Kleiner Tipp</b> · ${esc(r.tip)}</div>` : ''}<p class="cook-done">Guten Appetit!</p>`;
+    const m = minsIn(`${sl.s.title} ${sl.s.text}`);
+    return `<p class="cook-eyebrow">Schritt ${sl.i + 1} von ${r.steps.length}</p><div class="cook-no">${String(sl.i + 1).padStart(2, '0')}</div>
+      ${sl.s.title ? `<h2 class="cook-title">${esc(sl.s.title.replace(/[:.]$/, ''))}</h2>` : ''}<p class="cook-text">${esc(sl.s.text)}</p>
+      ${m ? `<button class="cook-timer" data-min="${m}">${ICON.clock} <span>${m} Min. Timer</span></button>` : ''}`;
+  };
+  const stopTimer = () => { clearInterval(timer); timer = null; };
+  const draw = () => {
+    stopTimer();
+    el.innerHTML = `<div class="cook-bars">${slides.map((_, i) => `<i class="${i < cur ? 'done' : i === cur ? 'cur' : ''}"></i>`).join('')}</div>
+      <div class="cook-top"><span class="small muted">${ICON.cook} Bildschirm bleibt an</span><button class="icon-btn" id="cookx" aria-label="Kochmodus beenden">${ICON.x}</button></div>
+      <div class="cook-body">${slideHtml(slides[cur])}</div>
+      <div class="cook-nav"><span>${cur ? '‹ zurück' : ''}</span><span>${cur < slides.length - 1 ? 'weiter ›' : 'fertig ✓'}</span></div>`;
+    $('#cookx', el).onclick = ev => { ev.stopPropagation(); close(); };
+    $('.cook-timer', el)?.addEventListener('click', ev => {
+      ev.stopPropagation();
+      const b = ev.currentTarget; if (timer) { stopTimer(); b.classList.remove('on'); b.querySelector('span').textContent = `${b.dataset.min} Min. Timer`; return; }
+      const end = Date.now() + b.dataset.min * 60000; b.classList.add('on');
+      const tick = () => {
+        const left = Math.max(0, Math.round((end - Date.now()) / 1000));
+        b.querySelector('span').textContent = left ? `${fmtSec(left)} · antippen zum Stoppen` : 'Zeit ist um!';
+        if (!left) { stopTimer(); b.classList.add('over'); navigator.vibrate?.([300, 150, 300, 150, 300]); }
+      };
+      tick(); timer = setInterval(tick, 1000);
+    });
+  };
+  const go2 = d => { const n = cur + d; if (n < 0) return; if (n >= slides.length) { close(); return; } cur = n; draw(); };
+  el.addEventListener('click', ev => { if (ev.target.closest('button')) return; go2(ev.clientX < window.innerWidth * 0.33 ? -1 : 1); });
+  let sx = null;
+  el.addEventListener('touchstart', ev => { sx = ev.touches[0].clientX; }, { passive: true });
+  el.addEventListener('touchend', ev => { if (sx === null) return; const dx = ev.changedTouches[0].clientX - sx; sx = null; if (Math.abs(dx) > 60) { ev.preventDefault(); go2(dx < 0 ? 1 : -1); } });
+  const onKey = ev => { if (ev.key === 'ArrowRight' || ev.key === ' ') go2(1); else if (ev.key === 'ArrowLeft') go2(-1); else if (ev.key === 'Escape') close(); };
+  const onVis = () => { if (document.visibilityState === 'visible' && el.isConnected) keepAwake(true); };
+  document.addEventListener('keydown', onKey); document.addEventListener('visibilitychange', onVis);
+  function close() { stopTimer(); keepAwake(false); el.remove(); document.body.classList.remove('cooking'); document.removeEventListener('keydown', onKey); document.removeEventListener('visibilitychange', onVis); }
+  keepAwake(true);
+  draw();
+}
+
 function recipeEditor(r) {
   const prev = allRecipes().find(x => x.id === r.id) || null;
   const d = { ...normalizeRecipe(r) };
@@ -2177,6 +2545,10 @@ function recipeEditor(r) {
     </div>
     <div class="field"><label for="ez">Zutaten</label><textarea id="ez" class="input textarea" rows="8" placeholder="Für den Stampf:&#10;500 g Kartoffeln&#10;400 g Süßkartoffeln&#10;&#10;Für die Soße:&#10;2 Zwiebeln">${esc(groupsToText(d.groups))}</textarea><span class="tiny-hint">Eine Zutat pro Zeile. Zeilen mit Doppelpunkt am Ende werden zu Überschriften („Für die Soße:“).</span></div>
     <div class="field"><label for="ez2">Zubereitung</label><textarea id="ez2" class="input textarea" rows="8" placeholder="Zwiebeln karamellisieren: Öl erhitzen und die Zwiebeln 15 Minuten braten.">${esc(stepsToText(d.steps))}</textarea><span class="tiny-hint">Ein Schritt pro Zeile. Optional mit kurzem Titel vor einem Doppelpunkt – er wird fett gedruckt.</span></div>
+    <div class="field"><label>Ernährung</label>
+      <div class="chip-row wrap" id="ediet">${[['', `Automatisch${recipeDiet({ ...d, diet: '' }) ? ` (${DIETS[recipeDiet({ ...d, diet: '' })]})` : ''}`], ...Object.entries(DIETS)].map(([v, l]) => `<button type="button" class="chip ${(d.diet || '') === v ? 'on' : ''}" data-diet="${v}">${esc(l)}</button>`).join('')}</div>
+      <div class="chip-row wrap" style="margin-top:8px"><button type="button" class="chip ${d.glutenfree ? 'on' : ''}" data-flag="glutenfree">Glutenfrei</button><button type="button" class="chip ${d.lactosefree ? 'on' : ''}" data-flag="lactosefree">Laktosefrei</button></div>
+      <span class="tiny-hint">„Automatisch“ erkennt vegan/vegetarisch/Fisch/Fleisch an den Zutaten. Zwiebeln, Knoblauch, Nüsse usw. erkennt die App ebenfalls selbst.</span></div>
     <div class="field"><label for="erem">Anmerkung (optional)</label><textarea id="erem" class="input textarea" rows="2" placeholder="z. B. Varianten oder Hinweise des Rezeptautors">${esc(d.remark)}</textarea></div>
     <div class="field"><label for="etip">Kleiner Tipp (optional)</label><textarea id="etip" class="input textarea" rows="2">${esc(d.tip)}</textarea></div>
     <div class="field"><label for="en">Hinweis / Quelle (optional)</label><textarea id="en" class="input textarea" rows="2">${esc(d.note)}</textarea></div>`}
@@ -2187,6 +2559,8 @@ function recipeEditor(r) {
     showImg();
     $('#eimgin', body)?.addEventListener('change', e => { const f = e.target.files[0]; if (!f) return; const fr = new FileReader(); fr.onload = () => { d.image = fr.result; showImg(); }; fr.readAsDataURL(f); });
     $('#eimgdel', body)?.addEventListener('click', e => { d.image = null; e.currentTarget.remove(); showImg(); });
+    $$('[data-diet]', body).forEach(b => b.onclick = () => { d.diet = b.dataset.diet || undefined; if (!d.diet) delete d.diet; $$('[data-diet]', body).forEach(x => x.classList.toggle('on', x === b)); });
+    $$('[data-flag]', body).forEach(b => b.onclick = () => { const k = b.dataset.flag; d[k] = !d[k]; if (!d[k]) delete d[k]; b.classList.toggle('on', !!d[k]); });
     $('#esave', body).onclick = async e => {
       const val = id => $(id, body)?.value.trim() ?? '';
       d.title = val('#et'); d.category = val('#ec');
@@ -2251,6 +2625,7 @@ function tabOrderSheet() {
 const HOME_BLOCKS = [
   { k: 'hero', label: 'Heutiges Training', hint: 'Plan, Start-Knopf, Ruhetag', fixed: true },
   { k: 'quick', label: 'Schnellstart', hint: 'Freies Training, andere Einheit, draußen' },
+  { k: 'myplans', label: 'Eigene Pläne', hint: 'deine Pläne zum spontanen Starten', feature: () => myPlans().length > 0, off: 'erscheint, sobald du einen eigenen Plan erstellt hast' },
   { k: 'check', label: 'Tagesform', feature: () => checkEnabled() },
   { k: 'cycle', label: 'Zyklus', feature: () => !!db.setting('diary') },
   { k: 'meals', label: 'Essen', feature: () => mealsEnabled() },
@@ -2410,8 +2785,16 @@ function exMenuSheet(s, ei) {
       <button class="btn btn-ghost" id="mvUp" style="flex:1" ${ei === 0 ? 'disabled' : ''}>↑ Nach oben</button>
       <button class="btn btn-ghost" id="mvDown" style="flex:1" ${ei === s.entries.length - 1 ? 'disabled' : ''}>↓ Nach unten</button>
     </div>
+    ${e.type !== 'cardio' ? `<button class="toggle-row section" id="mbw" aria-pressed="${!!e.bwOnly}"><span><b>Nur mit Eigengewicht</b><span class="small muted" style="display:block">ohne Gewichtsfeld, Steigerung über Wiederholungen</span></span><span class="switch ${e.bwOnly ? 'on' : ''}"></span></button>
+    <button class="toggle-row" id="mrest"><span><b>Pausenzeit</b><span class="small muted" style="display:block">${fmtSec(restFor(e, goalOf().goal, goalOf().level))} min${restCfg().ex?.[e.id] ? ' – nur für diese Übung' : restCfg().all ? ' – für alle Übungen' : ' – automatisch'}</span></span><span class="muted">›</span></button>` : ''}
     <button class="btn btn-block btn-danger section" id="exDel" style="background:transparent">Übung entfernen</button>`, body => {
     const done = msg => { db.saveSession(s); closeSheet(); if (msg) toast(msg); renderTraining(); };
+    $('#mbw', body)?.addEventListener('click', () => {
+      const on = !isBwOnly(e.id); setBwOnly(e.id, on);
+      if (on) entry.sets.forEach(x => { if (!x.done) x.w = 0; });
+      done(on ? 'Nur Eigengewicht – ohne Gewichtsfeld' : 'Mit Gewicht');
+    });
+    $('#mrest', body)?.addEventListener('click', () => restSheet(e.id, s));
     $$('[data-alt]', body).forEach(b => b.onclick = () => {
       const en = newEntry(b.dataset.alt); if (s.lighter) lightenEntry(en);
       if (hasDone) { entry.sets = entry.sets.filter(x => x.done); s.entries.splice(ei + 1, 0, en); }
@@ -2616,7 +2999,7 @@ function lineChart(pts) {
   const area = `${d} L${X(pts.length - 1).toFixed(1)},${H - pb} L${X(0).toFixed(1)},${H - pb} Z`;
   const ticks = [lo, (lo + hi) / 2, hi];
   return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Gewichtsverlauf">
-    <defs><linearGradient id="limeFade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#C9AE86" stop-opacity=".35"/><stop offset="1" stop-color="#C9AE86" stop-opacity="0"/></linearGradient></defs>
+    <defs><linearGradient id="limeFade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${accentOf().c}" stop-opacity=".35"/><stop offset="1" stop-color="${accentOf().c}" stop-opacity="0"/></linearGradient></defs>
     ${ticks.map(v => `<line class="grid" x1="${pl}" x2="${W - pr}" y1="${Y(v)}" y2="${Y(v)}"/><text x="0" y="${Y(v) + 4}">${Math.round(v)}</text>`).join('')}
     <path class="area" d="${area}"/><path class="line" d="${d}"/>
     ${pts.map((p, i) => `<circle class="pt" cx="${X(i)}" cy="${Y(p.y)}" r="4"/>`).join('')}

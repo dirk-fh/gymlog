@@ -348,6 +348,58 @@ export function normalizeRecipe(r) {
   return { ...r, steps, remark: [r.remark, remark].filter(Boolean).join(' ') };
 }
 
+// ---------- Filter: Zeit, Ernährung, Unverträglichkeiten ----------
+// Minuten aus Angaben wie "ca. 70 Min.", "1 Std. 15 Min.", "1,5 h", "PT1H15M"
+export function parseMinutes(s) {
+  if (!s) return null;
+  s = String(s).toLowerCase().replace(',', '.');
+  const iso = s.match(/^pt(?:(\d+)h)?(?:(\d+)m)?/);
+  if (iso && (iso[1] || iso[2])) return (+iso[1] || 0) * 60 + (+iso[2] || 0);
+  let m = 0, hit = false;
+  const h = s.match(/(\d+(?:\.\d+)?)\s*(?:std|stunde|h\b)/); if (h) { m += parseFloat(h[1]) * 60; hit = true; }
+  const mi = s.match(/(\d+)\s*(?:min|m\b)/); if (mi) { m += +mi[1]; hit = true; }
+  if (!hit) { const n = s.match(/\d+/); if (n) return +n[0]; }
+  return hit ? Math.round(m) : null;
+}
+export function recipeMinutes(r) {
+  const t = parseMinutes(r.total);
+  if (t) return t;
+  const p = parseMinutes(r.prep) || 0, c = parseMinutes(r.cook) || 0;
+  return p + c || null;
+}
+const words = r => ' ' + [r.title, r.subtitle, ...(r.groups || []).flatMap(g => g.items)].join(' ').toLowerCase().replace(/[^a-zäöüß]+/g, ' ') + ' ';
+const MEAT = /(fleisch|\bhack\b|hackbällchen|\brind|schwein|\bkalb|\blamm|hähnchen|haehnchen|\bhuhn|hühner|\bpute|truthahn|\bente\b|entenbrust|\bgans\b|\bwild\b|\breh\b|hirsch|speck|schinken|salami|chorizo|wurst|würst|bacon|pancetta|prosciutto|\bmett|leber\b|kassler|frikadell|gyros|steak|schnitzel|geflügel|wiener)/;
+const FISH = /(fisch|lachs|thunfisch|forelle|kabeljau|dorsch|seelachs|hering|sardell|sardine|makrele|garnele|shrimp|krabbe|scampi|muschel|tintenfisch|calamar|pulpo|scholle|zander|matjes|anchov)/;
+const DAIRY_EGG = /(milch|sahne|butter|käse|kaese|quark|joghurt|jogurt|schmand|crème|creme fraiche|mascarpone|mozzarella|parmesan|feta|ricotta|frischkäse|\bei\b|eier|eigelb|eiweiß|honig|gelatine|ghee|buttermilch|kefir)/;
+const VEG_FREE = /(hafermilch|sojamilch|mandelmilch|kokosmilch|reismilch|haferdrink|sojadrink|hafersahne|sojasahne|kokossahne|erdnussbutter|mandelbutter|vegane[rsnm]? \S+|pflanzlich\S* \S+|margarine)/g;
+export const DIETS = { vegan: 'Vegan', vegetarisch: 'Vegetarisch', fisch: 'Mit Fisch', fleisch: 'Mit Fleisch' };
+// Ernährung: selbst gesetzt oder aus den Zutaten geschätzt
+export function recipeDiet(r) {
+  if (r.diet && DIETS[r.diet]) return r.diet;
+  if (!(r.groups || []).length) return null;
+  const w = words(r);
+  if (MEAT.test(w)) return 'fleisch';
+  if (FISH.test(w)) return 'fisch';
+  if (DAIRY_EGG.test(w.replace(VEG_FREE, ' '))) return 'vegetarisch';
+  return 'vegan';
+}
+// "Ohne …": aus den Zutaten berechnet
+export const AVOID = {
+  zwiebel: { label: 'ohne Zwiebeln', re: /(zwiebel|schalotte|lauchzwiebel|frühlingszwiebel|fruehlingszwiebel|\blauch\b|porree)/ },
+  knoblauch: { label: 'ohne Knoblauch', re: /(knoblauch|knofi|bärlauch)/ },
+  nuss: { label: 'ohne Nüsse', re: /(nuss|nüsse|mandel|haselnu|walnu|cashew|pistazie|pinienkern|erdnuss|pekan|macadamia|nougat|marzipan)/, ok: /muskatnu(ss|ß)|kokosnu(ss|ß)|kokosmilch/g },
+  pilz: { label: 'ohne Pilze', re: /(pilz|champignon|pfifferling|steinpilz|shiitake|kräuterseitling|austernpilz|morchel|trüffel)/ },
+  milch: { label: 'ohne Milchprodukte', re: /(milch|sahne|butter|käse|kaese|quark|joghurt|jogurt|schmand|crème|creme fraiche|mascarpone|mozzarella|parmesan|feta|ricotta|frischkäse|buttermilch|kefir|ghee)/, ok: VEG_FREE },
+  scharf: { label: 'nicht scharf', re: /(chili|cayenne|jalape|sambal|sriracha|harissa|tabasco|peperoncino|scharf)/ },
+};
+export function recipeHas(r, key) {
+  const a = AVOID[key]; let w = words(r);
+  if (a.ok) w = w.replace(a.ok, ' ');
+  return a.re.test(w);
+}
+// Favoriten pro Person (früher: ein gemeinsamer Stern → gilt als Favorit der Person, die es angelegt hat)
+export const favList = r => r.favBy || (r.fav && r.owner ? [r.owner] : []);
+
 // ---------- Text-Formate im Bearbeiten-Formular ----------
 // Zutaten: Gruppen-Überschriften enden mit ":", z. B. "Für den Stampf:"
 export const groupsToText = groups => (groups || []).map(g => `${g.name ? `${g.name}:\n` : ''}${g.items.join('\n')}`).join('\n\n');

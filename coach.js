@@ -130,6 +130,7 @@ export function recommend(ex, history, goalKey, levelKey, now = Date.now()) {
   // Bewusst leichtere Einheiten (Zyklus, wenig Schlaf, Deload) bremsen die Steigerung nicht aus
   if (history[0]?.light) { const real = history.filter(h => !h.light); if (real.length) history = real; }
   if (ex.hold) return recommendHold(ex, history, t);
+  if (ex.bwOnly) return recommendBw(ex, history, t);
   const last = history[0];
   if (!last || !last.sets.length) {
     return {
@@ -186,11 +187,27 @@ function recommendHold(ex, history, t) {
   const lastW = Math.max(...last.sets.map(s => s.w || 0));
   const top = last.sets.filter(s => (s.w || 0) === lastW);
   const minR = Math.min(...top.map(s => s.r || 0));
+  // Nur Eigengewicht: weiter über die Haltezeit steigern statt Zusatzgewicht
+  if (ex.bwOnly && top.every(s => (s.r || 0) >= t.repMax)) return { kind: 'up', weight: 0, reps: Math.ceil((minR + 5) / 5) * 5, ...t, repMax: Math.max(t.repMax, minR + 5),
+    text: `Alle Sätze ${t.repMax}+ s gehalten – ${Math.ceil((minR + 5) / 5) * 5} s anpeilen oder eine schwerere Variante probieren` };
   if (top.every(s => (s.r || 0) >= t.repMax)) return { kind: 'up', weight: lastW + step, reps: t.repMin, ...t, lastW,
     text: `Alle Sätze ${t.repMax} s gehalten – mit +${fmtKg(step)} kg Zusatzgewicht wieder bei ${t.repMin} s starten (oder schwerere Variante)` };
   const next = Math.min(t.repMax, Math.max(t.repMin, Math.ceil((minR + 5) / 5) * 5));
   return { kind: 'hold', weight: lastW, reps: next, ...t, lastW,
     text: `Haltezeit steigern: ${next} s pro Satz anpeilen (Ziel ${t.repMax} s)` };
+}
+
+// Nur mit Eigengewicht (z. B. Klimmzüge, Ab Roller): Fortschritt über Wiederholungen statt Gewicht
+function recommendBw(ex, history, t) {
+  const last = history[0];
+  if (!last || !last.sets.length) return { kind: 'start', weight: 0, reps: t.repMin, sets: t.sets, ...t,
+    text: `Erstes Mal: so viele saubere Wiederholungen wie möglich – Ziel ${t.repMin}–${t.repMax} pro Satz` };
+  const reps = last.sets.map(s => s.r || 0);
+  const minR = Math.min(...reps);
+  if (minR >= t.repMax) return { kind: 'up', weight: 0, reps: minR + 1, ...t,
+    text: `Alle Sätze mit ${t.repMax}+ Wdh. – weiter steigern: +1 Wdh. pro Satz oder ein Satz mehr. Ab ca. 20 Wdh. lohnt eine schwerere Variante.` };
+  return { kind: 'hold', weight: 0, reps: Math.min(t.repMax, Math.max(t.repMin, minR + 1)), ...t,
+    text: `+1 Wdh. pro Satz anpeilen (Ziel ${t.repMax} in jedem Satz)` };
 }
 
 // Stillstand: seit mindestens 3 Einheiten (über 10+ Tage) kein neues geschätztes Maximum
