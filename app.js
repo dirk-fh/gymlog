@@ -1,6 +1,6 @@
 import { EXERCISES, OUTDOOR, GROUPS, MUSCLES, musclesOf } from './exercises.js';
 import { pictoSvg } from './pictograms.js';
-import { FLOW, CYCLE_COMPLAINTS, MEAL_COMPLAINTS, MEALS, normDay, hasEntry, PHASES, keyOf, parseKey, addDays, diffDays, todayKey, cycleInfo, dayStatus, analyze, rangeOf, buildXlsx, buildPdf, buildDoctorPdf, mealSuggestions, ENERGY, MOOD, trainingByPhase, checkByPhase, sleepEffect, recentChecks } from './diary.js';
+import { FLOW, CYCLE_COMPLAINTS, MEAL_COMPLAINTS, MEALS, normDay, hasEntry, PHASES, keyOf, parseKey, addDays, diffDays, todayKey, cycleInfo, dayStatus, analyze, rangeOf, buildXlsx, buildPdf, buildDoctorPdf, mealSuggestions, trainingByPhase } from './diary.js';
 import { GOALS, LEVELS, WEEKDAYS, generatePlan, recommend, exerciseTargets, fmtKg, e1rm, exerciseById, plateau } from './coach.js';
 import * as db from './store.js';
 import { newRecipe, parseImport, parsePdf, scaleIngredient, baseServings, normalizeRecipe, groupsToText, textToGroups, stepsToText, textToSteps, shrinkImage as shrinkRecipeImage, buildRecipePdf, pdfFileName, recipeMinutes, recipeDiet, recipeHas, DIETS, AVOID, favList } from './recipes.js';
@@ -212,7 +212,6 @@ function profileSheet() {
       <div class="stack"><button class="toggle-row" id="tdiary" aria-pressed="${!!db.setting('diary')}"><span><b>Zyklus</b><span class="small muted" style="display:block">Periode, fruchtbare Tage und Zyklus-Beschwerden</span></span><span class="switch ${db.setting('diary') ? 'on' : ''}"></span></button>
       <button class="toggle-row" id="tmeals" aria-pressed="${mealsEnabled()}"><span><b>Essen</b><span class="small muted" style="display:block">Mahlzeiten und Beschwerden nach dem Essen</span></span><span class="switch ${mealsEnabled() ? 'on' : ''}"></span></button>
       <button class="toggle-row" id="trecipes" aria-pressed="${recipesEnabled()}"><span><b>Rezepte</b><span class="small muted" style="display:block">Eure Rezeptsammlung – gemeinsam mit der verbundenen Person</span></span><span class="switch ${recipesEnabled() ? 'on' : ''}"></span></button>
-      <button class="toggle-row" id="tcheck" aria-pressed="${checkEnabled()}"><span><b>Tagesform</b><span class="small muted" style="display:block">Schlaf, Energie und Stimmung – kurzer Check auf Home</span></span><span class="switch ${checkEnabled() ? 'on' : ''}"></span></button>
       <div class="toggle-row accent-row"><span><b>Akzentfarbe</b><span class="small muted" style="display:block">Farbe für Knöpfe, Timer und Markierungen</span></span></div>
       <div class="accent-pick" role="radiogroup" aria-label="Akzentfarbe">${ACCENTS.map(a => `<button role="radio" aria-checked="${accentOf().k === a.k}" aria-label="${a.label}" data-acc="${a.k}" style="background:${a.c}" class="${accentOf().k === a.k ? 'on' : ''}"></button>`).join('')}</div>
       <button class="toggle-row" id="homeOrderBtn"><span><b>Home anpassen</b><span class="small muted" style="display:block">Bereiche auf dem Startbildschirm sortieren und ausblenden</span></span><span class="muted">›</span></button>
@@ -238,7 +237,6 @@ function profileSheet() {
       db.setSetting('accent', b.dataset.acc); applyAccent();
       $$('[data-acc]', body).forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-checked', x === b); });
     });
-    $('#tcheck', body).onclick =() => { const on = !checkEnabled(); db.setSetting('check', on); closeSheet(); toast(on ? 'Tagesform aktiviert' : 'Tagesform ausgeblendet'); route(); };
     $('#tmeals', body).onclick = () => { const on = !mealsEnabled(); db.setSetting('meals', on); closeSheet(); toast(on ? 'Essen aktiviert – neuer Reiter unten' : 'Essen ausgeblendet (Daten bleiben erhalten)'); route(); };
     if (cloud) { bindData(body); bindPartnerSettings(body); refreshPartner(true).then(() => { const el = $('#ptSettings', body); if (el && !$('#sheet').hidden) { el.innerHTML = partnerSettingsHtml(); bindPartnerSettings(body); } }); } else bindProfiles(body);
   });
@@ -334,7 +332,6 @@ function renderHome() {
   const blocks = {
     hero: () => hero,
     quick: () => quick,
-    check: () => checkEnabled() ? checkHomeCard() : '',
     cycle: () => db.setting('diary') ? cycleHomeCard() : '',
     meals: () => mealsEnabled() ? mealHomeCard() : '',
     myplans: () => active || !myPlans().length ? '' : `<div class="section"><div class="section-head"><h2 class="h-display h-md">Eigene Pläne</h2><a class="small muted" href="#/plan?eigene">Bearbeiten ›</a></div>
@@ -375,7 +372,6 @@ function renderHome() {
     const k = todayKey(); db.setDiaryDay(k, { ...db.diaryDay(k), period: b.dataset.qf || undefined });
     toast(b.dataset.qf ? `Periode heute: ${FLOW[b.dataset.qf]}` : 'Gespeichert'); renderHome();
   });
-  if ($('#homeCheck')) bindCheck($('#homeCheck'), todayKey(), () => { const h = $('#ckState'); if (h) h.textContent = '✓ eingetragen'; });
   $$('[data-day]').forEach(b => b.onclick = () => diaryDaySheet(b.dataset.day));
   $('#allTrainings')?.addEventListener('click', () => { progTab = 'trainings'; });
   bindTop();
@@ -384,6 +380,7 @@ function renderHome() {
   $('#freeStart')?.addEventListener('click', startFree);
   $('#otherTpl')?.addEventListener('click', pickTemplateSheet);
   $$('[data-mp]').forEach(b => b.onclick = () => startMyPlan(b.dataset.mp));
+  if ($('#homeSupp')) bindSupp($('#homeSupp'));
 }
 
 // ---------- Eigene Pläne ----------
@@ -691,7 +688,6 @@ function renderTraining() {
   $('#discard').onclick = () => { if (confirm('Training wirklich verwerfen? Die Einträge dieser Einheit werden gelöscht.')) { db.deleteSession(s.id); stopRest(); stopLockAudio(); go('home'); } };
   $('#finish').onclick = () => finishSession(s);
   $('#lighter')?.addEventListener('click', () => { s.entries.forEach(lightenEntry); s.lighter = true; db.saveSession(s); toast('Gewichte um ca. 10 % reduziert'); renderTraining(); });
-  $('#ckOpen')?.addEventListener('click', () => checkSheet(todayKey(), renderTraining));
 
   const blocks = $('#blocks');
   blocks.oninput = e => {
@@ -1626,7 +1622,6 @@ function renderFortschritt() {
   view.innerHTML = `
     ${progTop(`${sessions.length} Trainings`)}
     ${seg}
-    ${formStatsCard(sessions)}
     ${outdoorStatsCard(sessions)}
     <select class="select" id="pex" aria-label="Übung wählen">${trained.map(t => `<option value="${t.id}" ${t.id === progEx ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>
     <div class="card section" style="margin-top:12px">
@@ -1797,9 +1792,39 @@ function mealHomeCard() {
   return `<div class="section"><div class="section-head"><h2 class="h-display h-md">Essen</h2><a class="small muted" href="#/essen" data-meal-go="">Verlauf ›</a></div>
     <div class="card meal-home">
       ${MEALS.map(m => { const x = d.meals[m.k]; return `<button class="meal-home-row ${m.k === now ? 'now' : ''}" data-meal-go="${m.k}"><span class="meal-lbl">${m.label}</span><span class="ellipsis ${x.text ? '' : 'muted'}">${x.text ? esc(x.text) : 'noch offen'}</span>${x.tags.length ? `<b style="color:var(--hot)">${x.tags.length}</b>` : x.text ? '<b class="lime">✓</b>' : '<b></b>'}</button>`; }).join('')}
+      <div style="margin-top:10px" id="homeSupp">${suppHtml(todayKey())}</div>
       <button class="small lime link-btn" style="margin-top:10px" data-meal-go="${done === 3 ? '' : target}">${ICON.edit} ${done === 3 ? 'Heute ansehen' : `${MEALS.find(m => m.k === target).label} eintragen`}</button>
     </div></div>`;
 }
+// Nahrungsergänzung: pro Tag einfach abhaken (gespeichert als supp: ['protein', 'kreatin'])
+const SUPPS = [{ k: 'protein', label: 'Proteinshake' }, { k: 'kreatin', label: 'Kreatin' }];
+const suppOf = k => db.diaryDay(k).supp || [];
+function suppStreak(id, k) {
+  let n = 0, d = k;
+  if (!suppOf(d).includes(id)) d = addDays(d, -1); // heute noch offen → Serie bis gestern zählen
+  while (suppOf(d).includes(id)) { n++; d = addDays(d, -1); }
+  return n;
+}
+function suppHtml(k) {
+  const on = suppOf(k);
+  return `<div class="supp-row" data-supp-day="${k}">${SUPPS.map(s => {
+    const has = on.includes(s.k); const st = suppStreak(s.k, k);
+    return `<button class="supp-btn ${has ? 'on' : ''}" data-supp="${s.k}" aria-pressed="${has}"><span class="supp-ic">${ICON.check}</span><span><b>${s.label}</b><span class="small muted supp-sub">${st > 1 ? `${st} Tage in Folge` : has ? 'erledigt' : 'antippen'}</span></span></button>`;
+  }).join('')}</div>`;
+}
+function bindSupp(root, after) {
+  $$('[data-supp]', root).forEach(b => b.onclick = () => {
+    const row = b.closest('[data-supp-day]'); const k = row.dataset.suppDay; const id = b.dataset.supp;
+    const e = { ...db.diaryDay(k) }; const set = new Set(e.supp || []);
+    set.has(id) ? set.delete(id) : set.add(id);
+    e.supp = [...set]; if (!e.supp.length) delete e.supp;
+    db.setDiaryDay(k, e);
+    navigator.vibrate?.(15);
+    row.outerHTML = suppHtml(k);
+    bindSupp(root, after); after?.();
+  });
+}
+
 let mealTab = 'tag', mealDay = null, mealSaveTimer = null, mealFocus = null;
 const dayLabel = k => { const t = todayKey(); return k === t ? 'Heute' : k === addDays(t, -1) ? 'Gestern' : fmtDateLong(parseKey(k)); };
 
@@ -1879,6 +1904,7 @@ function renderEssen() {
   if (mealTab === 'tag') {
     const k = mealDay || todayKey();
     flush = bindMealCards($('#mealCards'), k);
+    bindSupp($('#suppBox'));
     if (mealFocus) {
       const ta = $(`#m_${mealFocus}`); mealFocus = null;
       if (ta) requestAnimationFrame(() => { ta.closest('.diary-card').scrollIntoView({ block: 'center' }); ta.focus({ preventScroll: true }); ta.closest('.diary-card').classList.add('flash'); });
@@ -1895,16 +1921,19 @@ function mealDayView(diary) {
   const today = todayKey(); const k = mealDay || today;
   const d = normDay(diary[k]);
   const st = db.setting('diary') ? dayStatus(cycleInfo(diary), diary, k) : {};
-  const recent = Object.keys(diary).filter(x => x !== k && x <= today && MEALS.some(m => diary[x][m.k])).sort().reverse().slice(0, 10);
+  const recent = Object.keys(diary).filter(x => x !== k && x <= today && (MEALS.some(m => diary[x][m.k]) || (diary[x].supp || []).length)).sort().reverse().slice(0, 10);
+  const suppTxt = x => (diary[x].supp || []).map(id => SUPPS.find(s => s.k === id)?.label).filter(Boolean).join(' · ');
   return `<div class="card row between" style="padding:10px 12px">
       <button class="icon-btn" id="mPrev" aria-label="Vortag">${ICON.back}</button>
       <div style="text-align:center"><div class="h-display h-md">${dayLabel(k)}</div><div class="small muted">${[k === today || k === addDays(today, -1) ? fmtDate(parseKey(k)) : '', st.cycleDay ? `Zyklustag ${st.cycleDay}` : ''].filter(Boolean).join(' · ')}</div></div>
       <button class="icon-btn" id="mNext" aria-label="Nächster Tag" style="transform:scaleX(-1)" ${k >= today ? 'disabled' : ''}>${ICON.back}</button>
     </div>
+    <div class="section" id="suppBox">${suppHtml(k)}</div>
     <div class="stack section" id="mealCards">${MEALS.map(m => mealCardHtml(m, d.meals[m.k])).join('')}<p class="tiny-hint" style="text-align:center"><span id="mealStatus" class="save-status">Wird automatisch gespeichert</span></p></div>
     ${recent.length ? `<div class="section"><div class="section-head"><h2 class="h-display h-md">Letzte Tage</h2></div>
       <div class="stack">${recent.map(x => { const n = normDay(diary[x]); const comp = MEALS.reduce((a, m) => a + n.meals[m.k].tags.length, 0);
         return `<button class="card meal-day-row" data-mday="${x}"><div class="row between"><b class="small">${dayLabel(x)}</b>${comp ? `<span class="small" style="color:var(--hot)">${comp} ${comp === 1 ? 'Beschwerde' : 'Beschwerden'}</span>` : ''}</div>
+          ${suppTxt(x) ? `<div class="small lime">✓ ${esc(suppTxt(x))}</div>` : ''}
           ${MEALS.map(m => n.meals[m.k].text ? `<div class="small muted ellipsis"><span class="meal-lbl">${m.label}</span> ${esc(n.meals[m.k].text)}${n.meals[m.k].tags.length ? ` <span style="color:var(--hot)">» ${esc(n.meals[m.k].tags.join(', '))}</span>` : ''}</div>` : '').join('')}</button>`; }).join('')}</div></div>` : ''}`;
 }
 function diaryCycleView(diary, info) {
@@ -1941,7 +1970,7 @@ function cycleAnalysisView(diary, info) {
       <div class="kv" style="margin-top:4px"><div><b>${info.avgLen}</b><span>Ø Tage</span></div><div><b>${info.avgPeriod}</b><span>Ø Periode</span></div><div><b>${info.used}</b><span>Zyklen</span></div></div>
       ${info.cycles.length ? `<div class="section" style="margin-top:14px">${info.cycles.slice(-6).reverse().map(c => `<div class="pr-row" style="grid-template-columns:1fr auto auto;gap:14px"><span class="small">ab ${fmtKey(c.start)}</span><span class="small muted">${c.periodLen} Tage Periode</span><b class="small">${c.length} Tage</b></div>`).join('')}</div>` : ''}
     </div>
-    ${trainingPhaseCard(diary, info)}${checkPhaseCard(diary, info)}
+    ${trainingPhaseCard(diary, info)}
     ${Object.keys(a.cycleCount).length ? `<div class="card section"><p class="eyebrow">Zyklus-Beschwerden</p>${hbars(a.cycleCount)}</div>` : ''}
     ${tags.length ? `<div class="card section"><p class="eyebrow">Beschwerden nach Zyklusphase</p>
       <div class="phase-table"><span></span>${PHASES.map(p => `<span class="ph">${phaseShort[p]}</span>`).join('')}
@@ -2644,7 +2673,6 @@ const HOME_BLOCKS = [
   { k: 'hero', label: 'Heutiges Training', hint: 'Plan, Start-Knopf, Ruhetag', fixed: true },
   { k: 'quick', label: 'Schnellstart', hint: 'Freies Training, andere Einheit, draußen' },
   { k: 'myplans', label: 'Eigene Pläne', hint: 'deine Pläne zum spontanen Starten', feature: () => myPlans().length > 0, off: 'erscheint, sobald du einen eigenen Plan erstellt hast' },
-  { k: 'check', label: 'Tagesform', feature: () => checkEnabled() },
   { k: 'cycle', label: 'Zyklus', feature: () => !!db.setting('diary') },
   { k: 'meals', label: 'Essen', feature: () => mealsEnabled() },
   { k: 'partner', label: 'Partner', feature: () => isPaired(), off: 'erscheint, sobald ihr verbunden seid' },
@@ -2697,50 +2725,11 @@ function homeOrderSheet() {
   draw();
 }
 
-// ---------- Tagesform ----------
-function checkEnabled() { return db.setting('check') !== false; }
+// ---------- Hilfen für Zahlen ----------
 const fmt1 = v => v == null ? '–' : Number(v).toLocaleString('de-DE', { maximumFractionDigits: 1 });
-const pctTxt = v => { const n = Math.round(v * 100); return n === 0 ? '±0 %' : `${n > 0 ? '+' : '−'}${Math.abs(n)} %`; };
+const pctTxt = v => { const n = Math.round(v * 100); return n === 0 ? '±0 %' : `${Math.abs(n)} %`; };
 
-function checkHtml(k) {
-  const c = db.diaryDay(k).check || {};
-  const scale = (f, labels) => `<div class="ck-scale">${[1, 2, 3, 4, 5].map(v => `<button class="${c[f] === v ? 'on' : ''}" data-ck="${f}" data-v="${v}" aria-label="${labels[v - 1]}">${v}</button>`).join('')}</div>
-    <div class="ck-cap"><span>${labels[0]}</span><span>${labels[4]}</span></div>`;
-  return `<div class="ck-row"><span class="ck-l">Schlaf</span><div class="ck-sleep"><button data-sl="-0.5" aria-label="weniger Schlaf">−</button><b id="ckSleep">${c.sleep != null ? `${fmt1(c.sleep)} h` : '– h'}</b><button data-sl="0.5" aria-label="mehr Schlaf">+</button></div></div>
-    <div class="ck-row"><span class="ck-l">Energie</span><div>${scale('energy', ENERGY)}</div></div>
-    <div class="ck-row"><span class="ck-l">Stimmung</span><div>${scale('mood', MOOD)}</div></div>`;
-}
-
-function bindCheck(root, k, after) {
-  const update = fn => { const e = { ...db.diaryDay(k) }; const c = { ...(e.check || {}) }; fn(c); e.check = c; db.setDiaryDay(k, e); after?.(); return c; };
-  $$('[data-sl]', root).forEach(b => b.onclick = () => {
-    const c = update(c => { c.sleep = c.sleep == null ? 7 : Math.min(12, Math.max(0, c.sleep + Number(b.dataset.sl))); });
-    $('#ckSleep', root).textContent = `${fmt1(c.sleep)} h`;
-  });
-  $$('[data-ck]', root).forEach(b => b.onclick = () => {
-    const f = b.dataset.ck, v = Number(b.dataset.v);
-    update(c => { c[f] = v; if (c.sleep == null) c.sleep = 7; });
-    $$(`[data-ck="${f}"]`, root).forEach(x => x.classList.toggle('on', x === b));
-    const sl = $('#ckSleep', root); if (sl.textContent.startsWith('–')) sl.textContent = '7 h';
-  });
-}
-
-function checkHomeCard() {
-  const done = !!db.diaryDay(todayKey()).check;
-  return `<div class="section"><div class="section-head"><h2 class="h-display h-md">Tagesform</h2><span class="small muted" id="ckState">${done ? '✓ eingetragen' : 'in 5 Sekunden'}</span></div>
-    <div class="card daycheck" id="homeCheck">${checkHtml(todayKey())}</div></div>`;
-}
-
-function checkSheet(k, after) {
-  openSheet(`<div class="sheet-grip"></div><h2 class="h-display h-lg" style="margin-bottom:14px">Wie geht's dir heute?</h2>
-    <div class="card daycheck">${checkHtml(k)}</div>
-    <button class="btn btn-lime btn-block section" id="ckDone">Fertig</button>`, body => {
-    bindCheck(body, k);
-    $('#ckDone', body).onclick = () => { closeSheet(); after?.(); };
-  });
-}
-
-// ---------- Training nach Zyklusphase und Tagesform ----------
+// ---------- Training nach Zyklusphase ----------
 const TRAIN_HINT = {
   'Menstruation': 'Hör auf deinen Körper: Bei Krämpfen oder starker Blutung ist leichteres Training völlig okay – Bewegung lindert bei vielen sogar die Beschwerden.',
   'Follikelphase': 'Die Energie steigt bei vielen jetzt an – gute Phase, um Gewichte zu steigern.',
@@ -2750,7 +2739,7 @@ const TRAIN_HINT = {
 
 function dayForm() {
   const k = todayKey(); const diary = db.diary(); const e = normDay(diary[k]);
-  const f = { reasons: [], light: false, check: e.check, phase: null };
+  const f = { reasons: [], light: false, phase: null };
   if (db.setting('diary')) {
     const info = cycleInfo(diary);
     const st = info.hasData ? dayStatus(info, diary, k) : {};
@@ -2762,24 +2751,18 @@ function dayForm() {
       if (st.phase === 'Menstruation' && (e.period === 'stark' || e.cycleTags.some(t => ['Krämpfe', 'Unterleibsschmerzen'].includes(t)))) { f.light = true; f.reasons.push(e.period === 'stark' ? 'starke Periode' : 'Unterleibsbeschwerden'); }
     }
   }
-  const c = e.check;
-  if (c?.sleep != null && c.sleep < 6) { f.light = true; f.reasons.push(`nur ${fmt1(c.sleep)} h Schlaf`); }
-  if (c?.energy && c.energy <= 2) { f.light = true; f.reasons.push('wenig Energie'); }
   return f;
 }
 
 function formBanner(s) {
   const f = dayForm();
-  const askCheck = checkEnabled() && !f.check;
-  if (!f.phase && !f.reasons.length && !askCheck) return '';
+  if (!f.phase && !f.reasons.length) return '';
   const canLighten = s.entries.some(e => ex(e.exId)?.type !== 'cardio' && e.sets.some(x => !x.done && !x.warm && Number(x.w) > 0));
   return `<div class="form-banner ${f.light ? 'warn' : ''}">
     ${f.phase ? `<p class="eyebrow" style="margin:0 0 4px">Zyklustag ${f.cycleDay} · ${f.phase}</p><p class="small" style="margin:0">${TRAIN_HINT[f.phase]}${f.own != null ? ` <b>Deine Daten: in dieser Phase im Schnitt ${pctTxt(f.own)} Kraft.</b>` : ''}</p>` : ''}
     ${f.reasons.length ? `<p class="small" style="margin:${f.phase ? '8px' : '0'} 0 0"><b>Heute ${f.reasons.join(' und ')}</b> – Gewicht halten oder etwas leichter trainieren ist völlig okay.</p>` : ''}
     ${f.light && canLighten && !s.lighter ? `<button class="btn btn-sm" id="lighter" style="margin-top:10px">Heute 10 % leichter</button>` : ''}
-    ${s.lighter ? '<p class="small muted" style="margin:8px 0 0">Heute leichter – bremst deine Steigerung nicht.</p>' : ''}
-    ${askCheck ? `<button class="link-btn" id="ckOpen" style="margin-top:${f.phase || f.reasons.length ? '8px' : '0'}">Tagesform eintragen ›</button>` : ''}
-  </div>`;
+    ${s.lighter ? '<p class="small muted" style="margin:8px 0 0">Heute leichter – bremst deine Steigerung nicht.</p>' : ''}  </div>`;
 }
 
 function lightenEntry(entry) {
@@ -2843,7 +2826,6 @@ function plateauSheet(s, ei) {
   if (!pl) return;
   const { goal, level } = goalOf(); const t = exerciseTargets(e, goal, level);
   const alts = altsFor(e, s);
-  const rc = recentChecks(db.diary(), 14);
   const range = t.repMax <= 10 ? '10–15 Wdh. mit etwas weniger Gewicht' : '6–8 Wdh. mit mehr Gewicht';
   openSheet(`<div class="sheet-grip"></div>
     <span class="tag">Stillstand</span>
@@ -2854,7 +2836,7 @@ function plateauSheet(s, ei) {
       <div class="card opt"><b>2 · Variante für 3–4 Wochen</b><p class="small muted">Gleiche Muskeln, anderer Reiz. Tippen tauscht die Übung in diesem Training.</p>
         ${alts.length ? alts.map(a => { const l = db.historyFor(a.id)[0]; return `<button class="alt-row" data-alt="${a.id}">${img(a)}<span>${esc(a.name)}</span><span class="small muted">${l ? `${fmtKg(Math.max(...l.sets.map(x => x.w || 0)))} kg` : 'neu'}</span></button>`; }).join('') : '<p class="small muted" style="margin:0">Keine passende Alternative im Katalog.</p>'}</div>
       <div class="card opt"><b>3 · Anderer Wiederholungsbereich</b><p class="small muted" style="margin-bottom:0">Für 3–4 Wochen ${range} statt ${t.repMin}–${t.repMax} Wdh. Danach zurück zum gewohnten Bereich.</p></div>
-      <div class="card opt"><b>4 · Erholung prüfen</b><p class="small muted" style="margin-bottom:0">${rc.sleep != null ? `Dein Schlaf in den letzten 2 Wochen: Ø ${fmt1(rc.sleep)} h. ${rc.sleep < 7 ? 'Mehr Schlaf ist einer der stärksten Hebel für Kraft.' : 'Das passt gut.'} ` : ''}Genug Schlaf (7+ h), ausreichend Eiweiß und Kalorien sind oft der Schlüssel.</p></div>
+      <div class="card opt"><b>4 · Erholung prüfen</b><p class="small muted" style="margin-bottom:0">Genug Schlaf (7+ h), ausreichend Eiweiß und Kalorien sind oft der Schlüssel.</p></div>
     </div>
     <button class="btn btn-ghost btn-block section" id="plHide">Ausblenden bis zum nächsten Training</button>`, body => {
     $('#plLight', body)?.addEventListener('click', () => { lightenEntry(entry); db.saveSession(s); closeSheet(); toast('Gewicht um ca. 10 % reduziert'); renderTraining(); });
@@ -2878,16 +2860,6 @@ function trainingPhaseCard(diary, info) {
   </div>`;
 }
 
-function checkPhaseCard(diary, info) {
-  if (!checkEnabled() || !info.hasData) return '';
-  const cp = checkByPhase(diary, info);
-  if (cp.n < 5) return '';
-  return `<div class="card section"><p class="eyebrow">Tagesform & Zyklus</p>
-    <div class="phase-table form-table"><span></span><span class="ph">Schlaf</span><span class="ph">Energie</span><span class="ph">Stimmung</span>
-    ${PHASES.map(p => { const x = cp.phases[p]; return `<span class="pt">${PHASE_SHORT[p]}</span><span class="pc">${x.sleep != null ? `${fmt1(x.sleep)} h` : ''}</span><span class="pc">${fmt1(x.energy)}</span><span class="pc">${fmt1(x.mood)}</span>`; }).join('')}</div>
-    <p class="tiny-hint">Durchschnitt je Phase · Energie und Stimmung von 1 bis 5.</p></div>`;
-}
-
 // Statistik: Training draußen der letzten 30 Tage je Aktivität
 function outdoorStatsCard(sessions) {
   const out = sessions.filter(s => s.outdoor);
@@ -2909,19 +2881,6 @@ function outdoorStatsCard(sessions) {
   return `<div class="card section"><p class="eyebrow">Draußen · letzte 30 Tage</p>${rows.join('')}</div>`;
 }
 
-function formStatsCard(sessions) {
-  if (!checkEnabled()) return '';
-  const diary = db.diary(); const rc = recentChecks(diary, 7);
-  if (!rc.n) return '';
-  const se = sleepEffect(sessions, diary);
-  const d = se ? se.lo - se.hi : 0;
-  return `<div class="card" style="margin-bottom:12px"><p class="eyebrow">Tagesform · letzte 7 Tage</p>
-    <div class="kv" style="margin-top:4px"><div><b>${fmt1(rc.sleep)} h</b><span>Ø Schlaf</span></div><div><b>${fmt1(rc.energy)}</b><span>Ø Energie</span></div><div><b>${fmt1(rc.mood)}</b><span>Ø Stimmung</span></div></div>
-    ${se ? `<p class="small" style="margin:12px 0 0">Mit weniger als 7 h Schlaf warst du im Training im Schnitt <b>${Math.abs(Math.round(d * 100))} % ${d < 0 ? 'schwächer' : 'stärker'}</b> als nach ausreichend Schlaf (${se.nLo} bzw. ${se.nHi} Einheiten).</p>`
-      : '<p class="tiny-hint">Nach ein paar Wochen zeigt die App hier, wie sich dein Schlaf auf die Kraft auswirkt.</p>'}
-  </div>`;
-}
-
 // ---------- Körperdaten ----------
 const BODY_FIELDS = [
   { k: 'weight', l: 'Körpergewicht', u: 'kg', step: 0.1 },
@@ -2932,9 +2891,16 @@ const BODY_FIELDS = [
   { k: 'hip', l: 'Hüfte', u: 'cm', step: 0.5 },
 ];
 const fmtNum = v => Number(v).toLocaleString('de-DE', { maximumFractionDigits: 1 });
-let bodyMetric = 'weight';
+let bodyMetric = 'weight', bodyPart = 'alle';
+// Tageszeit einer Messung (nur bei Messungen mit Uhrzeit; ältere Einträge haben keine)
+const DAYPARTS = [['morgens', 'Morgens'], ['mittags', 'Mittags'], ['abends', 'Abends']];
+const daypart = x => { if (!x.timed) return null; const h = new Date(x.date).getHours(); return h < 11 ? 'morgens' : h < 17 ? 'mittags' : 'abends'; };
+const fmtTime = d => new Date(d).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
 function renderBody(seg) {
-  const log = db.bodyLog();
+  const all = db.bodyLog();
+  const parts = new Set(all.map(daypart).filter(Boolean));
+  if (parts.size < 2 && !parts.has(bodyPart)) bodyPart = 'alle';
+  const log = bodyPart === 'alle' ? all : all.filter(x => daypart(x) === bodyPart);
   const goal = db.plan()?.goal;
   const lead = goal === 'muskelaufbau' || goal === 'kraft'
     ? 'Beim Muskelaufbau sind 0,25–0,5 % Körpergewicht Zunahme pro Woche ein guter Richtwert.'
@@ -2953,6 +2919,8 @@ function renderBody(seg) {
   view.innerHTML = `
     ${progTop('Körperdaten')}
     ${seg}
+    ${parts.size > 1 || bodyPart !== 'alle' ? `<div class="chip-row" id="bpart">${[['alle', 'Alle Zeiten'], ...DAYPARTS].map(([k, l]) => `<button class="chip ${bodyPart === k ? 'on' : ''}" data-bp="${k}">${l}</button>`).join('')}</div>` : ''}
+    ${!log.length && all.length ? `<p class="small muted">Noch keine Messungen ${DAYPARTS.find(p => p[0] === bodyPart)?.[1].toLowerCase()}.</p>` : ''}
     ${log.length ? `
     <div class="card">
       <div class="row between"><div><p class="eyebrow">${m.l}</p><div class="num" style="font-size:44px;line-height:1">${fmtNum(pts[pts.length - 1].y)}<span class="muted" style="font-size:20px"> ${m.u}</span></div></div>
@@ -2962,28 +2930,38 @@ function renderBody(seg) {
     <div class="body-grid section">${used.map(f => {
       const l = latest(f.k), fi = first(f.k); const dd = Number(l[f.k]) - Number(fi[f.k]);
       return `<button class="stat body-stat ${f.k === bodyMetric ? 'on' : ''}" data-m="${f.k}"><div class="v">${fmtNum(l[f.k])}<span class="muted" style="font-size:14px"> ${f.u}</span></div><div class="l">${f.l}${dd ? ` · ${dd > 0 ? '+' : '−'}${fmtNum(Math.abs(dd))}` : ''}</div></button>`;
-    }).join('')}</div>` : `
+    }).join('')}</div>` : all.length ? '' : `
     <div class="hero hero-rest"><span class="tag">Körperdaten</span><h2 class="h-display h-xl" style="margin:14px 0 8px">Mehr als<br>die Waage.</h2><p class="muted" style="margin:0">Trag Gewicht und Umfänge ein und sieh, wie sich dein Körper verändert.</p></div>`}
     <p class="small muted section" style="margin-bottom:10px">${lead}</p>
     <button class="btn btn-lime btn-block" id="addbody">${ICON.plus} Messung eintragen</button>
-    ${log.length ? `<div class="section"><p class="eyebrow">Alle Messungen</p><div class="card">${log.slice().reverse().map(x => `<div class="pr-row" style="grid-template-columns:70px 1fr auto"><span class="muted small">${fmtDate(x.date)}</span><span class="small">${BODY_FIELDS.filter(f => x[f.k] !== undefined && x[f.k] !== '').map(f => `${fmtNum(x[f.k])} ${f.u}`).join(' · ')}</span><button class="icon-btn" data-del="${x.id}" aria-label="Messung löschen" style="width:32px;height:32px;background:transparent">${ICON.trash}</button></div>`).join('')}</div></div>` : ''}`;
+    ${log.length ? `<div class="section"><p class="eyebrow">${bodyPart === 'alle' ? 'Alle Messungen' : `Messungen ${DAYPARTS.find(p => p[0] === bodyPart)[1].toLowerCase()}`}</p><div class="card">${log.slice().reverse().map(x => `<div class="pr-row" style="grid-template-columns:74px 1fr auto"><span class="muted small">${fmtDate(x.date)}${x.timed ? `<br>${fmtTime(x.date)} Uhr` : ''}</span><span class="small">${BODY_FIELDS.filter(f => x[f.k] !== undefined && x[f.k] !== '').map(f => `${fmtNum(x[f.k])} ${f.u}`).join(' · ')}</span><button class="icon-btn" data-del="${x.id}" aria-label="Messung löschen" style="width:32px;height:32px;background:transparent">${ICON.trash}</button></div>`).join('')}</div></div>` : ''}`;
   bindTop();
   $$('[data-m]').forEach(b => b.onclick = () => { bodyMetric = b.dataset.m; renderFortschritt(); });
+  $$('[data-bp]').forEach(b => b.onclick = () => { bodyPart = b.dataset.bp; renderFortschritt(); });
   $$('[data-del]').forEach(b => b.onclick = () => { if (confirm('Diese Messung löschen?')) { db.deleteBody(b.dataset.del); renderFortschritt(); } });
   $('#addbody').onclick = bodySheet;
 }
 function bodySheet() {
   const last = db.bodyLog().slice(-1)[0] || {};
-  const today = new Date().toISOString().slice(0, 10);
+  const now = new Date();
+  const today = todayKey();
+  const nowTime = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
   openSheet(`<div class="sheet-grip"></div>
     <div class="row between" style="margin-bottom:12px"><h2 class="h-display h-lg">Messung</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
-    <div class="field"><label for="bdate">Datum</label><input id="bdate" class="input" type="date" value="${today}" max="${today}"></div>
+    <div class="body-when">
+      <div class="field"><label for="bdate">Datum</label><input id="bdate" class="input" type="date" value="${today}" max="${today}"></div>
+      <div class="field"><label for="btime">Uhrzeit</label><input id="btime" class="input" type="time" value="${nowTime}"></div>
+    </div>
+    <div class="chip-row wrap" style="margin:-4px 0 14px">${[['07:00', 'Morgens'], ['13:00', 'Mittags'], ['19:00', 'Abends']].map(([t, l]) => `<button type="button" class="chip" data-bt="${t}">${l}</button>`).join('')}</div>
     <div class="body-form">${BODY_FIELDS.map(f => `<div class="field"><label for="b_${f.k}">${f.l} (${f.u})</label><input id="b_${f.k}" class="input" inputmode="decimal" placeholder="${last[f.k] !== undefined && last[f.k] !== '' ? fmtNum(last[f.k]) : '–'}" autocomplete="off"></div>`).join('')}</div>
     <p class="tiny-hint">Alle Felder sind freiwillig. Grau steht dein letzter Wert.</p>
     <div class="err" id="berr"></div>
     <button class="btn btn-lime btn-block" id="bsave">Speichern</button>`, body => {
+    $$('[data-bt]', body).forEach(b => b.onclick = () => { $('#btime', body).value = b.dataset.bt; $$('[data-bt]', body).forEach(x => x.classList.toggle('on', x === b)); });
+    $('#btime', body).oninput = () => $$('[data-bt]', body).forEach(x => x.classList.remove('on'));
     $('#bsave', body).onclick = () => {
-      const entry = { date: new Date(($('#bdate', body).value || today) + 'T08:00:00').toISOString() };
+      const t = /^\d{2}:\d{2}$/.test($('#btime', body).value) ? $('#btime', body).value : nowTime;
+      const entry = { date: new Date(`${$('#bdate', body).value || today}T${t}:00`).toISOString(), timed: true };
       let any = false, bad = false;
       BODY_FIELDS.forEach(f => {
         const raw = $(`#b_${f.k}`, body).value.trim().replace(',', '.');

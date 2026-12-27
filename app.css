@@ -445,17 +445,6 @@ textarea { font: inherit; color: inherit; }
 .save-status.ok { color: var(--ok); }
 .tabbar a span { white-space: nowrap; }
 
-/* Tagesform */
-.daycheck { padding: 14px; }
-.ck-row { display: grid; grid-template-columns: 76px 1fr; gap: 10px; align-items: start; padding: 6px 0; }
-.ck-l { font-size: 13px; font-weight: 600; color: var(--text-2); padding-top: 9px; }
-.ck-sleep { display: flex; align-items: center; gap: 14px; }
-.ck-sleep button { width: 38px; height: 38px; border-radius: 50%; background: var(--card-2); font-size: 18px; color: var(--text); }
-.ck-sleep b { min-width: 52px; text-align: center; font-size: 17px; font-variant-numeric: tabular-nums; }
-.ck-scale { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
-.ck-scale button { height: 38px; border-radius: 12px; background: var(--card-2); font-weight: 600; color: var(--text-2); }
-.ck-scale button.on { background: var(--lime); color: var(--lime-ink); }
-.ck-cap { display: flex; justify-content: space-between; font-size: 11px; color: var(--text-3); margin-top: 4px; }
 
 /* Hinweis im Training */
 .form-banner { background: var(--card); border: 1px solid var(--line); border-left: 3px solid var(--lime); border-radius: 16px; padding: 12px 14px; margin-bottom: 12px; }
@@ -700,3 +689,13 @@ body.cooking { overflow: hidden; }
 .eyebrow.brand { display: inline-flex; align-items: center; gap: 10px; font-size: 14px; letter-spacing: .12em; }
 .eyebrow.brand img { border-radius: 8px; }
 .plan-seg button { font-size: 13px; padding: 0 2px; letter-spacing: -.01em; }
+.supp-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.supp-btn { display: flex; align-items: center; gap: 10px; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; min-height: 56px; }
+.meal-home .supp-btn { background: var(--bg-2); }
+.supp-ic { flex: none; width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--line-2); display: grid; place-items: center; color: transparent; transition: background .15s, border-color .15s; }
+.supp-ic .ico { width: 16px; height: 16px; stroke-width: 3; }
+.supp-btn b { display: block; font-size: 14px; }
+.supp-sub { display: block; font-size: 12px; }
+.supp-btn.on { border-color: rgba(var(--lime-rgb),.5); background: rgba(var(--lime-rgb),.1); }
+.supp-btn.on .supp-ic { background: var(--lime); border-color: var(--lime); color: var(--lime-ink); }
+.body-when { display: grid; grid-template-columns: 1.3fr 1fr; gap: 10px; }
