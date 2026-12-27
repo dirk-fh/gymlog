@@ -1,6 +1,6 @@
 import { EXERCISES, OUTDOOR, GROUPS, MUSCLES, musclesOf } from './exercises.js';
 import { pictoSvg } from './pictograms.js';
-import { FLOW, CYCLE_COMPLAINTS, MEAL_COMPLAINTS, MEALS, normDay, hasEntry, PHASES, keyOf, parseKey, addDays, diffDays, todayKey, cycleInfo, dayStatus, analyze, rangeOf, buildXlsx, buildPdf, buildDoctorPdf, mealSuggestions, trainingByPhase } from './diary.js';
+import { FLOW, CYCLE_COMPLAINTS, MEAL_COMPLAINTS, MEALS, normDay, hasEntry, PHASES, keyOf, parseKey, addDays, diffDays, todayKey, cycleInfo, dayStatus, analyze, rangeOf, buildXlsx, buildPdf, buildDoctorPdf, mealSuggestions, trainingByPhase, symptomMeal, symptomTime } from './diary.js';
 import { GOALS, LEVELS, WEEKDAYS, generatePlan, recommend, exerciseTargets, fmtKg, e1rm, exerciseById, plateau } from './coach.js';
 import * as db from './store.js';
 import { newRecipe, parseImport, parsePdf, scaleIngredient, baseServings, normalizeRecipe, groupsToText, textToGroups, stepsToText, textToSteps, shrinkImage as shrinkRecipeImage, buildRecipePdf, pdfFileName, recipeMinutes, recipeDiet, recipeHas, DIETS, AVOID, favList } from './recipes.js';
@@ -374,6 +374,7 @@ function renderHome() {
   $('#otherTpl')?.addEventListener('click', pickTemplateSheet);
   $$('[data-mp]').forEach(b => b.onclick = () => startMyPlan(b.dataset.mp));
   if ($('#homeSupp')) bindSupp($('#homeSupp'));
+  if ($('#homeSymp')) bindSymptoms($('#homeSymp'), renderHome);
 }
 
 // ---------- Eigene Pläne ----------
@@ -1785,6 +1786,7 @@ function mealHomeCard() {
   return `<div class="section"><div class="section-head"><h2 class="h-display h-md">Essen</h2><a class="small muted" href="#/essen" data-meal-go="">Verlauf ›</a></div>
     <div class="card meal-home">
       ${MEALS.map(m => { const x = d.meals[m.k]; return `<button class="meal-home-row ${m.k === now ? 'now' : ''}" data-meal-go="${m.k}"><span class="meal-lbl">${m.label}</span><span class="ellipsis ${x.text ? '' : 'muted'}">${x.text ? esc(x.text) : 'noch offen'}</span>${x.tags.length ? `<b style="color:var(--hot)">${x.tags.length}</b>` : x.text ? '<b class="lime">✓</b>' : '<b></b>'}</button>`; }).join('')}
+      <div style="margin-top:10px" id="homeSymp">${symptomsHtml(todayKey())}</div>
       <div style="margin-top:10px" id="homeSupp">${suppHtml(todayKey())}</div>
       <button class="small lime link-btn" style="margin-top:10px" data-meal-go="${done === 3 ? '' : target}">${ICON.edit} ${done === 3 ? 'Heute ansehen' : `${MEALS.find(m => m.k === target).label} eintragen`}</button>
     </div></div>`;
@@ -1822,27 +1824,72 @@ let mealTab = 'tag', mealDay = null, mealSaveTimer = null, mealFocus = null;
 const dayLabel = k => { const t = todayKey(); return k === t ? 'Heute' : k === addDays(t, -1) ? 'Gestern' : fmtDateLong(parseKey(k)); };
 
 function mealCardHtml(m, x) {
-  const open = x.tags.length || x.note;
+  // Ältere Einträge hatten Beschwerden direkt an der Mahlzeit – die bleiben sichtbar
+  const old = [x.tags.join(', '), x.note].filter(Boolean).join(' – ');
   return `<div class="card diary-card" data-meal="${m.k}">
     <label class="diary-h" for="m_${m.k}">${m.label}</label>
     <textarea id="m_${m.k}" class="input textarea" rows="2" placeholder="${m.hint}">${esc(x.text)}</textarea>
     <div class="sugg" id="sg_${m.k}"></div>
-    <button class="comp-toggle ${open ? 'open' : ''}" data-open="${m.k}"><span>Beschwerden danach</span><b>${x.tags.length || ''}</b></button>
-    <div class="comp-box" id="cb_${m.k}" ${open ? '' : 'hidden'}>
-      <div class="tag-pick">${MEAL_COMPLAINTS.map(t => `<button class="mus-chip ${x.tags.includes(t) ? 'on' : ''}" data-g="${m.k}" data-t="${esc(t)}">${esc(t)}</button>`).join('')}</div>
-      <input id="mn_${m.k}" class="input" style="margin-top:8px" placeholder="Notiz, z. B. ca. 1 Std. danach" value="${esc(x.note)}">
-    </div>
+    ${old ? `<p class="small" style="margin:8px 0 0;color:var(--hot)">» ${esc(old)}</p>` : ''}
   </div>`;
 }
 
-// Speichert die Mahlzeiten eines Tages; Zyklus-Angaben des Tages bleiben unberührt
+// ---------- Beschwerden nach dem Essen: eintragen, wenn sie auftreten (mit Uhrzeit) ----------
+const hmNow = () => { const d = new Date(); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+function symptomsHtml(k) {
+  const diary = db.diary(); const list = normDay(diary[k]).symptoms;
+  return `<div class="card symp-card">
+    <div class="row between"><div><b>Beschwerden</b><span class="small muted" style="display:block">${list.length ? `${list.length} eingetragen` : 'eintragen, sobald etwas auftritt'}</span></div>
+      <button class="btn btn-sm btn-lime" data-symp-add="${k}">${ICON.plus} Beschwerde</button></div>
+    ${list.length ? `<div class="symp-list">${list.map(s => { const ml = symptomMeal(diary, k, s.at); return `<button class="symp-row" data-symp="${esc(s.id)}" data-symp-day="${k}">
+      <span class="symp-time">${symptomTime(s.at)}</span>
+      <span class="symp-txt"><b>${esc((s.tags || []).join(', ') || 'Beschwerde')}</b>${s.note ? `<span class="small muted">${esc(s.note)}</span>` : ''}${ml ? `<span class="small muted">vermutlich nach: ${ml.name}${ml.key !== k ? ' (Vortag)' : ''}</span>` : ''}</span></button>`; }).join('')}</div>` : ''}
+  </div>`;
+}
+function bindSymptoms(root, after) {
+  $$('[data-symp-add]', root).forEach(b => b.onclick = () => symptomSheet(b.dataset.sympAdd, null, after));
+  $$('[data-symp]', root).forEach(b => b.onclick = () => symptomSheet(b.dataset.sympDay, b.dataset.symp, after));
+}
+function symptomSheet(k, id, after) {
+  const orig = id ? (db.diaryDay(k).symptoms || []).find(s => s.id === id) : null;
+  const tags = new Set(orig?.tags || []);
+  const isToday = k === todayKey();
+  const time = orig ? symptomTime(orig.at) : isToday ? hmNow() : '12:00';
+  openSheet(`<div class="sheet-grip"></div>
+    <div class="row between" style="margin-bottom:6px"><h2 class="h-display h-lg">${orig ? 'Beschwerde' : 'Was ist los?'}</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    <p class="small muted" style="margin:0 0 12px">${isToday && !orig ? 'Die Uhrzeit wird automatisch notiert.' : dayLabel(k)}</p>
+    <div class="tag-pick">${MEAL_COMPLAINTS.map(t => `<button class="mus-chip ${tags.has(t) ? 'on' : ''}" data-st="${esc(t)}">${esc(t)}</button>`).join('')}</div>
+    <div class="body-when section" style="margin-top:14px">
+      <div class="field"><label for="spNote">Notiz</label><input id="spNote" class="input" maxlength="200" placeholder="z. B. stark, nach dem Kaffee" value="${esc(orig?.note || '')}" autocomplete="off"></div>
+      <div class="field"><label for="spTime">Uhrzeit</label><input id="spTime" class="input" type="time" value="${time}"></div>
+    </div>
+    <div class="err" id="spErr"></div>
+    <button class="btn btn-lime btn-block" id="spSave">Speichern</button>
+    ${orig ? '<button class="btn btn-block btn-danger" id="spDel" style="background:transparent;margin-top:8px">Löschen</button>' : ''}`, body => {
+    $$('[data-st]', body).forEach(b => b.onclick = () => { const t = b.dataset.st; tags.has(t) ? tags.delete(t) : tags.add(t); b.classList.toggle('on', tags.has(t)); $('#spErr', body).textContent = ''; });
+    const write = list => { const e = { ...db.diaryDay(k) }; e.symptoms = list; if (!list.length) delete e.symptoms; db.setDiaryDay(k, e); closeSheet(); after?.(); };
+    $('#spSave', body).onclick = () => {
+      const note = $('#spNote', body).value.trim();
+      if (!tags.size && !note) { $('#spErr', body).textContent = 'Wähle mindestens eine Beschwerde oder schreib eine Notiz.'; return; }
+      const t = /^\d{2}:\d{2}$/.test($('#spTime', body).value) ? $('#spTime', body).value : time;
+      // Bei neuen Einträgen von heute gilt der genaue Zeitpunkt, außer die Uhrzeit wurde geändert
+      const at = !orig && isToday && t === time ? new Date().toISOString() : new Date(`${k}T${t}:00`).toISOString();
+      const entry = { id: orig?.id || db.uid(), at, tags: [...tags], ...(note ? { note } : {}) };
+      const list = (db.diaryDay(k).symptoms || []).filter(s => s.id !== entry.id);
+      write([...list, entry]);
+      navigator.vibrate?.(15); toast(`Notiert um ${symptomTime(at)} Uhr`);
+    };
+    $('#spDel', body)?.addEventListener('click', () => { if (confirm('Diese Beschwerde löschen?')) write((db.diaryDay(k).symptoms || []).filter(s => s.id !== id)); });
+  });
+}
+
+// Speichert die Mahlzeiten eines Tages; Zyklus-Angaben und Beschwerden des Tages bleiben unberührt
 function bindMealCards(root, k) {
-  const tags = Object.fromEntries(MEALS.map(m => [m.k, new Set(normDay(db.diaryDay(k)).meals[m.k].tags)]));
-  const status = $('#mealStatus', root);
+  const status = $('#mealStatus');
   const save = () => {
     clearTimeout(mealSaveTimer); mealSaveTimer = null;
     const e = { ...db.diaryDay(k) };
-    for (const m of MEALS) { e[m.k] = $(`#m_${m.k}`, root).value; e[m.k + 'Tags'] = [...tags[m.k]]; e[m.k + 'Note'] = $(`#mn_${m.k}`, root).value; }
+    for (const m of MEALS) e[m.k] = $(`#m_${m.k}`, root).value;
     db.setDiaryDay(k, e);
     if (status) { status.textContent = 'Gespeichert'; status.classList.add('ok'); }
   };
@@ -1873,13 +1920,6 @@ function bindMealCards(root, k) {
     ta.addEventListener('focus', () => drawSugg(m.k, true));
     ta.addEventListener('blur', () => setTimeout(() => drawSugg(m.k, false), 150));
   });
-  $$('[data-g]', root).forEach(b => b.onclick = () => {
-    const set = tags[b.dataset.g]; const t = b.dataset.t;
-    set.has(t) ? set.delete(t) : set.add(t); b.classList.toggle('on', set.has(t));
-    $(`[data-open="${b.dataset.g}"] b`, root).textContent = set.size || '';
-    save();
-  });
-  $$('[data-open]', root).forEach(b => b.onclick = () => { const box = $(`#cb_${b.dataset.open}`, root); box.hidden = !box.hidden; b.classList.toggle('open', !box.hidden); });
   return save;
 }
 
@@ -1898,6 +1938,7 @@ function renderEssen() {
     const k = mealDay || todayKey();
     flush = bindMealCards($('#mealCards'), k);
     bindSupp($('#suppBox'));
+    bindSymptoms($('#sympBox'), () => { flush(); renderEssen(); });
     if (mealFocus) {
       const ta = $(`#m_${mealFocus}`); mealFocus = null;
       if (ta) requestAnimationFrame(() => { ta.closest('.diary-card').scrollIntoView({ block: 'center' }); ta.focus({ preventScroll: true }); ta.closest('.diary-card').classList.add('flash'); });
@@ -1914,7 +1955,7 @@ function mealDayView(diary) {
   const today = todayKey(); const k = mealDay || today;
   const d = normDay(diary[k]);
   const st = db.setting('diary') ? dayStatus(cycleInfo(diary), diary, k) : {};
-  const recent = Object.keys(diary).filter(x => x !== k && x <= today && (MEALS.some(m => diary[x][m.k]) || (diary[x].supp || []).length)).sort().reverse().slice(0, 10);
+  const recent = Object.keys(diary).filter(x => x !== k && x <= today && (MEALS.some(m => diary[x][m.k]) || (diary[x].supp || []).length || (diary[x].symptoms || []).length)).sort().reverse().slice(0, 10);
   const suppTxt = x => (diary[x].supp || []).map(id => SUPPS.find(s => s.k === id)?.label).filter(Boolean).join(' · ');
   return `<div class="card row between" style="padding:10px 12px">
       <button class="icon-btn" id="mPrev" aria-label="Vortag">${ICON.back}</button>
@@ -1922,11 +1963,14 @@ function mealDayView(diary) {
       <button class="icon-btn" id="mNext" aria-label="Nächster Tag" style="transform:scaleX(-1)" ${k >= today ? 'disabled' : ''}>${ICON.back}</button>
     </div>
     <div class="section" id="suppBox">${suppHtml(k)}</div>
-    <div class="stack section" id="mealCards">${MEALS.map(m => mealCardHtml(m, d.meals[m.k])).join('')}<p class="tiny-hint" style="text-align:center"><span id="mealStatus" class="save-status">Wird automatisch gespeichert</span></p></div>
+    <div class="stack section" id="mealCards">${MEALS.map(m => mealCardHtml(m, d.meals[m.k])).join('')}</div>
+    <div class="section" id="sympBox">${symptomsHtml(k)}</div>
+    <p class="tiny-hint" style="text-align:center"><span id="mealStatus" class="save-status">Wird automatisch gespeichert</span></p>
     ${recent.length ? `<div class="section"><div class="section-head"><h2 class="h-display h-md">Letzte Tage</h2></div>
-      <div class="stack">${recent.map(x => { const n = normDay(diary[x]); const comp = MEALS.reduce((a, m) => a + n.meals[m.k].tags.length, 0);
+      <div class="stack">${recent.map(x => { const n = normDay(diary[x]); const comp = MEALS.reduce((a, m) => a + n.meals[m.k].tags.length, 0) + n.symptoms.reduce((a, s) => a + Math.max(1, (s.tags || []).length), 0);
         return `<button class="card meal-day-row" data-mday="${x}"><div class="row between"><b class="small">${dayLabel(x)}</b>${comp ? `<span class="small" style="color:var(--hot)">${comp} ${comp === 1 ? 'Beschwerde' : 'Beschwerden'}</span>` : ''}</div>
           ${suppTxt(x) ? `<div class="small lime">✓ ${esc(suppTxt(x))}</div>` : ''}
+          ${n.symptoms.length ? `<div class="small ellipsis" style="color:var(--hot)">» ${esc(n.symptoms.map(s => `${symptomTime(s.at)} ${(s.tags || []).join(', ') || s.note || ''}`.trim()).join(' · '))}</div>` : ''}
           ${MEALS.map(m => n.meals[m.k].text ? `<div class="small muted ellipsis"><span class="meal-lbl">${m.label}</span> ${esc(n.meals[m.k].text)}${n.meals[m.k].tags.length ? ` <span style="color:var(--hot)">» ${esc(n.meals[m.k].tags.join(', '))}</span>` : ''}</div>` : '').join('')}</button>`; }).join('')}</div></div>` : ''}`;
 }
 function diaryCycleView(diary, info) {
@@ -1984,8 +2028,8 @@ function mealAnalysisView(diary, info) {
     <div class="card"><p class="eyebrow">Lebensmittel & Beschwerden</p>
       ${a.foods.length ? a.foods.map(f => `<div class="food-hit"><b>${esc(f.complaint)}</b> <span class="muted small">nach ${f.meals} Mahlzeiten · sonst ${Math.round(f.base * 100)} %</span>
           ${f.hits.map(h => `<div class="food-row"><span>${esc(h.w)}</span><i><u style="width:${Math.round(h.rate * 100)}%"></u></i><b>${h.c} von ${h.n}</b></div>`).join('')}</div>`).join('')
-        : `<p class="small muted" style="margin:0">${a.mealsTotal < 7 ? `Ab etwa 7 eingetragenen Mahlzeiten sucht die App nach Lebensmitteln, nach denen eine Beschwerde auffällig oft auftritt (bisher ${a.mealsTotal}).` : 'Bisher keine auffälligen Lebensmittel. Trage Beschwerden direkt bei der Mahlzeit ein, nach der sie auftreten.'}</p>`}
-      <p class="tiny-hint">„3 von 4“ heißt: Von 4 Mahlzeiten mit diesem Lebensmittel folgte 3-mal diese Beschwerde. Ein Muster ist ein Hinweis, kein Beweis – bei anhaltenden Beschwerden ärztlich abklären lassen.</p>
+        : `<p class="small muted" style="margin:0">${a.mealsTotal < 7 ? `Ab etwa 7 eingetragenen Mahlzeiten sucht die App nach Lebensmitteln, nach denen eine Beschwerde auffällig oft auftritt (bisher ${a.mealsTotal}).` : 'Bisher keine auffälligen Lebensmittel. Trag Beschwerden ein, sobald sie auftreten – die App ordnet sie der letzten Mahlzeit davor zu.'}</p>`}
+      <p class="tiny-hint">Zuordnung nach Uhrzeit: vor 7 Uhr → Abendessen vom Vortag, 7–12 Uhr → Frühstück, 12–17 Uhr → Mittagessen, ab 17 Uhr → Abendessen (ist die Mahlzeit leer, zählt die davor). „3 von 4“ heißt: Von 4 Mahlzeiten mit diesem Lebensmittel folgte 3-mal diese Beschwerde. Ein Muster ist ein Hinweis, kein Beweis – bei anhaltenden Beschwerden ärztlich abklären lassen.</p>
     </div>
     ${mealTagList.length ? `<div class="card section"><p class="eyebrow">Häufigste Beschwerden nach dem Essen</p>${hbars(a.mealCount)}</div>
     <div class="card section"><p class="eyebrow">Beschwerden nach Mahlzeit</p>
@@ -2004,7 +2048,7 @@ function diaryExportView(diary) {
       <button class="btn btn-ghost btn-block" id="docpdf" ${cycleInfo(diary).hasData ? '' : 'disabled'}>${ICON.list} Arzt-Bericht (PDF)</button>
     </div>
     <div class="card section small">
-      <p style="margin:0 0 6px"><b>Excel</b> – vier Blätter: <i>Tagebuch</i> (ein Tag pro Zeile), <i>Mahlzeiten</i> (jede Mahlzeit mit ihren Beschwerden in einer Zeile – ideal zum Filtern nach Lebensmitteln), <i>Zyklen</i> und <i>Auswertung</i>. Ideal zum eigenen Filtern und Sortieren.</p>
+      <p style="margin:0 0 6px"><b>Excel</b> – fünf Blätter: <i>Tagebuch</i> (ein Tag pro Zeile), <i>Mahlzeiten</i> (jede Mahlzeit mit den Beschwerden danach – ideal zum Filtern nach Lebensmitteln), <i>Beschwerden</i> (jede Beschwerde mit Uhrzeit und vermuteter Mahlzeit), <i>Zyklen</i> und <i>Auswertung</i>. Ideal zum eigenen Filtern und Sortieren.</p>
       <p style="margin:0"><b>PDF</b> – übersichtlicher Bericht zum Ansehen, Ausdrucken oder für die Frauenärztin: Zusammenfassung, Tabelle aller Einträge und Auswertung.</p>
       <p style="margin:6px 0 0"><b>Arzt-Bericht</b> – kompakt auf etwa einer Seite für den Termin: Zykluslängen und Schwankung, Periodendauer und Stärke, jeder Zyklus einzeln, häufigste Beschwerden mit Phase, mögliche Auslöser beim Essen und Platz für eigene Fragen.</p>
     </div>

@@ -725,3 +725,14 @@ body.cooking { overflow: hidden; }
 .li-done { margin-top: 12px; }
 .li-done summary { cursor: pointer; list-style: none; padding: 8px 2px 10px; font-size: 13px; font-weight: 600; color: var(--text-2); }
 .li-done summary::-webkit-details-marker { display: none; }
+
+/* Beschwerden mit Uhrzeit */
+.symp-card { padding: 12px 14px; }
+.meal-home .symp-card { background: var(--card-2); border: 0; padding: 10px 12px; }
+.symp-card .btn-sm { flex: none; }
+.symp-list { margin-top: 10px; display: flex; flex-direction: column; gap: 2px; }
+.symp-row { display: flex; gap: 12px; align-items: flex-start; text-align: left; padding: 8px 0; border-top: 1px solid var(--line); width: 100%; background: none; color: inherit; }
+.symp-time { font-variant-numeric: tabular-nums; font-weight: 700; color: var(--hot); min-width: 44px; padding-top: 1px; }
+.symp-txt { flex: 1; min-width: 0; }
+.symp-txt b { display: block; font-weight: 600; font-size: 14px; }
+.symp-txt .small { display: block; }

@@ -24,9 +24,38 @@ export function normDay(e = {}) {
     cycleTags: e.cycleTags || e.tags || [],
     cycleNote: e.cycleNote || e.complaints || '',
     meals: Object.fromEntries(MEALS.map(m => [m.k, { text: e[m.k] || '', tags: e[m.k + 'Tags'] || [], note: e[m.k + 'Note'] || '' }])),
+    // Beschwerden nach dem Essen: unabhängig von den Mahlzeiten, mit Zeitstempel (at = ISO-Zeit)
+    symptoms: [...(e.symptoms || [])].sort((a, b) => (a.at < b.at ? -1 : 1)),
   };
 }
-export const hasEntry = e => { const d = normDay(e); return !!(d.cycleTags.length || d.cycleNote || MEALS.some(m => d.meals[m.k].text || d.meals[m.k].tags.length || d.meals[m.k].note)); };
+export const hasEntry = e => { const d = normDay(e); return !!(d.cycleTags.length || d.cycleNote || d.symptoms.length || MEALS.some(m => d.meals[m.k].text || d.meals[m.k].tags.length || d.meals[m.k].note)); };
+
+// Welcher Mahlzeit eine Beschwerde vermutlich folgt: der letzten Mahlzeit vor dem Zeitpunkt.
+// Mahlzeiten haben keine Uhrzeit, daher grobe Zeitfenster: vor 7 Uhr → Abendessen vom Vortag,
+// 7–12 Uhr → Frühstück, 12–17 Uhr → Mittagessen, ab 17 Uhr → Abendessen. Ist die Mahlzeit leer, zählt die davor.
+const fmtHM = iso => { const d = new Date(iso); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+export const symptomTime = fmtHM;
+export function symptomMeal(diary, k, iso) {
+  const h = new Date(iso).getHours() + new Date(iso).getMinutes() / 60;
+  let day = k, i = h < 7 ? -1 : h < 12 ? 0 : h < 17 ? 1 : 2;
+  if (i < 0) { day = addDays(k, -1); i = 2; }
+  for (let step = 0; step < 2; step++) {
+    const m = MEALS[i];
+    if (String(diary[day]?.[m.k] || '').trim()) return { key: day, meal: m.k, name: m.name, text: diary[day][m.k] };
+    i--; if (i < 0) { day = addDays(day, -1); i = 2; }
+  }
+  return null;
+}
+// Zuordnung aller Beschwerden zu Mahlzeiten: "Tag|Mahlzeit" → Liste von { tags, at }
+export function symptomsByMeal(diary) {
+  const out = {};
+  for (const [k, e] of Object.entries(diary)) for (const s of e.symptoms || []) {
+    const ml = symptomMeal(diary, k, s.at); if (!ml) continue;
+    (out[`${ml.key}|${ml.meal}`] ||= []).push(s);
+  }
+  return out;
+}
+const symptomTxt = s => [`${fmtHM(s.at)} ${(s.tags || []).join(', ')}`.trim(), s.note].filter(Boolean).join(' – ');
 export const PHASES = ['Menstruation', 'Follikelphase', 'Fruchtbare Tage', 'Lutealphase'];
 const DEFAULT_CYCLE = 28, DEFAULT_PERIOD = 5, LUTEAL = 14;
 
@@ -118,16 +147,22 @@ export function analyze(diary, info) {
   const phaseDays = Object.fromEntries(PHASES.map(p => [p, 0]));
   const meals = []; // jede Mahlzeit einzeln: { key, meal, words, tags }
   const perMeal = Object.fromEntries(MEALS.map(m => [m.k, {}]));
+  const att = symptomsByMeal(diary);
   for (const k of keys) {
     const d = normDay(diary[k]);
     const st = dayStatus(info, diary, k);
     if (st.phase) phaseDays[st.phase]++;
     const dayTags = new Set(d.cycleTags);
     d.cycleTags.forEach(t => cycleCount[t] = (cycleCount[t] || 0) + 1);
+    // Beschwerden mit Zeitstempel zählen am Tag, an dem sie auftraten
+    for (const s of d.symptoms) for (const t of s.tags || []) { mealCount[t] = (mealCount[t] || 0) + 1; dayTags.add(t); }
     for (const m of MEALS) {
       const x = d.meals[m.k];
+      // ältere Einträge: Beschwerden direkt bei der Mahlzeit
       x.tags.forEach(t => { mealCount[t] = (mealCount[t] || 0) + 1; perMeal[m.k][t] = (perMeal[m.k][t] || 0) + 1; dayTags.add(t); });
-      if (x.text) meals.push({ key: k, meal: m.k, words: foodWords(x.text), tags: x.tags });
+      const later = (att[`${k}|${m.k}`] || []).flatMap(s => s.tags || []);
+      later.forEach(t => { perMeal[m.k][t] = (perMeal[m.k][t] || 0) + 1; });
+      if (x.text) meals.push({ key: k, meal: m.k, words: foodWords(x.text), tags: [...new Set([...x.tags, ...later])] });
     }
     for (const t of dayTags) {
       byPhase[t] ||= Object.fromEntries(PHASES.map(p => [p, 0]));
@@ -169,7 +204,10 @@ export function exportRows(diary, info, from, to) {
     const st = dayStatus(info, diary, k); const d = normDay(diary[k]);
     const row = { Datum: deDate(k), Tag: WD[parseKey(k).getDay()], Zyklustag: st.cycleDay ?? '', Phase: phaseLabel(st),
       Periode: d.period ? FLOW[d.period] : '', 'Zyklus-Beschwerden': joinC(d.cycleTags, d.cycleNote) };
-    for (const m of MEALS) { row[m.name] = d.meals[m.k].text; row[`Beschwerden ${m.name}`] = joinC(d.meals[m.k].tags, d.meals[m.k].note); }
+    for (const m of MEALS) row[m.name] = d.meals[m.k].text;
+    row['Beschwerden nach dem Essen'] = [
+      ...MEALS.filter(m => d.meals[m.k].tags.length || d.meals[m.k].note).map(m => `${m.name}: ${joinC(d.meals[m.k].tags, d.meals[m.k].note)}`),
+      ...d.symptoms.map(symptomTxt)].join('; ');
     rows.push(row);
   }
   return rows;
@@ -177,14 +215,31 @@ export function exportRows(diary, info, from, to) {
 
 // Eine Zeile pro Mahlzeit – ideal für Filter/Pivot: "Welche Beschwerden nach welchem Essen?"
 export function mealRows(diary, info, from, to) {
-  const rows = [];
+  const rows = []; const att = symptomsByMeal(diary);
   for (let k = from; diffDays(k, to) >= 0; k = addDays(k, 1)) {
     if (!diary[k]) continue;
     const st = dayStatus(info, diary, k); const d = normDay(diary[k]);
     for (const m of MEALS) {
-      const x = d.meals[m.k];
-      if (!x.text && !x.tags.length && !x.note) continue;
-      rows.push({ Datum: deDate(k), Mahlzeit: m.name, Essen: x.text, Beschwerden: x.tags.join(', '), Notiz: x.note, Zyklustag: st.cycleDay ?? '', Phase: phaseLabel(st) });
+      const x = d.meals[m.k]; const later = att[`${k}|${m.k}`] || [];
+      if (!x.text && !x.tags.length && !x.note && !later.length) continue;
+      const tags = [...new Set([...x.tags, ...later.flatMap(s => s.tags || [])])];
+      rows.push({ Datum: deDate(k), Mahlzeit: m.name, Essen: x.text, Beschwerden: tags.join(', '), 'Beschwerden um': later.map(s => fmtHM(s.at)).join(', '),
+        Notiz: [x.note, ...later.map(s => s.note)].filter(Boolean).join(' – '), Zyklustag: st.cycleDay ?? '', Phase: phaseLabel(st) });
+    }
+  }
+  return rows;
+}
+
+// Eine Zeile pro eingetragener Beschwerde, mit Uhrzeit und vermuteter Mahlzeit davor
+export function symptomRows(diary, info, from, to) {
+  const rows = [];
+  for (let k = from; diffDays(k, to) >= 0; k = addDays(k, 1)) {
+    const d = normDay(diary[k]); if (!d.symptoms.length) continue;
+    const st = dayStatus(info, diary, k);
+    for (const s of d.symptoms) {
+      const ml = symptomMeal(diary, k, s.at);
+      rows.push({ Datum: deDate(k), Uhrzeit: fmtHM(s.at), Beschwerden: (s.tags || []).join(', '), Notiz: s.note || '',
+        'Vermutlich nach': ml ? `${ml.name}${ml.key !== k ? ' (Vortag)' : ''}: ${ml.text}` : '', Zyklustag: st.cycleDay ?? '', Phase: phaseLabel(st) });
     }
   }
   return rows;
@@ -205,14 +260,19 @@ export async function buildXlsx({ diary, info, from, to }) {
   const XLSX = await import('https://cdn.jsdelivr.net/npm/xlsx@0.18.5/+esm');
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.json_to_sheet(exportRows(diary, info, from, to));
-  ws['!cols'] = [10, 4, 9, 22, 8, 30, 9, 12, 13, 30, 26, 30, 26, 30, 26].map(w => ({ wch: w }));
+  ws['!cols'] = [10, 4, 9, 22, 8, 30, 30, 30, 30, 45].map(w => ({ wch: w }));
   ws['!autofilter'] = { ref: ws['!ref'] };
   XLSX.utils.book_append_sheet(wb, ws, 'Tagebuch');
   const mr = mealRows(diary, info, from, to);
   const wsM = XLSX.utils.json_to_sheet(mr.length ? mr : [{ Hinweis: 'Noch keine Mahlzeiten eingetragen' }]);
-  wsM['!cols'] = [10, 13, 40, 30, 30, 9, 22].map(w => ({ wch: w }));
+  wsM['!cols'] = [10, 13, 40, 30, 14, 30, 9, 22].map(w => ({ wch: w }));
   if (mr.length) wsM['!autofilter'] = { ref: wsM['!ref'] };
   XLSX.utils.book_append_sheet(wb, wsM, 'Mahlzeiten');
+  const sr = symptomRows(diary, info, from, to);
+  const wsS = XLSX.utils.json_to_sheet(sr.length ? sr : [{ Hinweis: 'Noch keine Beschwerden mit Uhrzeit eingetragen' }]);
+  wsS['!cols'] = [10, 8, 30, 30, 40, 9, 22].map(w => ({ wch: w }));
+  if (sr.length) wsS['!autofilter'] = { ref: wsS['!ref'] };
+  XLSX.utils.book_append_sheet(wb, wsS, 'Beschwerden');
   const cyc = info.cycles.map(c => ({ Beginn: deDate(c.start), 'Zykluslänge (Tage)': c.length, 'Periodendauer (Tage)': c.periodLen }));
   if (info.lastStart) cyc.push({ Beginn: deDate(info.lastStart), 'Zykluslänge (Tage)': 'läuft', 'Periodendauer (Tage)': info.periods[info.periods.length - 1].len });
   const ws2 = XLSX.utils.json_to_sheet(cyc.length ? cyc : [{ Hinweis: 'Noch keine Periode eingetragen' }]);
@@ -256,18 +316,20 @@ export async function buildPdf({ diary, info, from, to, name }) {
   autoTable(doc, { startY: 27, body: summary, theme: 'plain', styles: { fontSize: 9, cellPadding: 1 }, columnStyles: { 0: { fontStyle: 'bold', cellWidth: 55 } }, margin: { left: 14 } });
 
   // Tabelle: pro Tag Zyklus-Spalte und je Mahlzeit Essen + darunter die Beschwerden
-  const body = [];
+  const body = []; const att = symptomsByMeal(diary);
   for (let k = from; diffDays(k, to) >= 0; k = addDays(k, 1)) {
     if (!diary[k]) continue;
     const st = dayStatus(info, diary, k); const d = normDay(diary[k]);
-    const cyc = [d.period ? `Periode: ${FLOW[d.period]}` : '', joinC(d.cycleTags, d.cycleNote)].filter(Boolean).join('\n');
+    // Beschwerden ohne passende Mahlzeit (z. B. nichts eingetragen) erscheinen in der Spalte „Zyklus / Sonstiges“
+    const loose = d.symptoms.filter(s => !symptomMeal(diary, k, s.at));
+    const cyc = [d.period ? `Periode: ${FLOW[d.period]}` : '', joinC(d.cycleTags, d.cycleNote), ...loose.map(s => `» ${symptomTxt(s)}`)].filter(Boolean).join('\n');
     body.push([`${WD[parseKey(k).getDay()]} ${deDate(k)}`, st.cycleDay ?? '', phaseLabel(st), cyc,
-      ...MEALS.map(m => ({ text: d.meals[m.k].text, comp: joinC(d.meals[m.k].tags, d.meals[m.k].note) }))]);
+      ...MEALS.map(m => ({ text: d.meals[m.k].text, comp: [joinC(d.meals[m.k].tags, d.meals[m.k].note), ...(att[`${k}|${m.k}`] || []).map(symptomTxt)].filter(Boolean).join('; ') }))]);
   }
   const mealCell = v => v.comp ? `${v.text || '–'}\n» ${v.comp}` : v.text;
   autoTable(doc, {
     startY: doc.lastAutoTable.finalY + 5,
-    head: [['Datum', 'ZT', 'Phase', 'Zyklus', 'Frühstück', 'Mittagessen', 'Abendessen']],
+    head: [['Datum', 'ZT', 'Phase', 'Zyklus / Sonstiges', 'Frühstück', 'Mittagessen', 'Abendessen']],
     body: body.map(r => [...r.slice(0, 4), ...r.slice(4).map(mealCell)]),
     styles: { fontSize: 7.5, cellPadding: 1.5, overflow: 'linebreak', valign: 'top', textColor: ink },
     headStyles: { fillColor: ink, textColor: 255, fontStyle: 'bold' },
@@ -277,7 +339,7 @@ export async function buildPdf({ diary, info, from, to, name }) {
     margin: { left: 14, right: 14 },
   });
   doc.setFontSize(7.5); doc.setTextColor(120);
-  doc.text('» = Beschwerden nach dieser Mahlzeit', 14, Math.min(doc.lastAutoTable.finalY + 4, 198));
+  doc.text('» = Beschwerden nach dieser Mahlzeit (mit Uhrzeit, wann sie eingetragen wurden)', 14, Math.min(doc.lastAutoTable.finalY + 4, 198));
 
   const a = analyze(inRange(diary, from, to), info);
   if (Object.keys(a.tagDays).length) {
