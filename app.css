@@ -736,3 +736,29 @@ body.cooking { overflow: hidden; }
 .symp-txt { flex: 1; min-width: 0; }
 .symp-txt b { display: block; font-weight: 600; font-size: 14px; }
 .symp-txt .small { display: block; }
+
+/* Ausgaben */
+.money-hero { padding: 16px; margin-bottom: 12px; }
+.money-hero .eyebrow { margin: 0 0 6px; }
+.money-total { font-family: var(--display); font-size: 24px; line-height: 1.2; letter-spacing: -.01em; }
+.money-hero.pos .money-total b { color: var(--lime); }
+.money-hero.neg .money-total b { color: var(--hot); }
+.money-groups { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 6px; }
+.money-groups button { display: flex; justify-content: space-between; width: 100%; padding: 7px 0; font-size: 14px; color: var(--text); background: none; }
+.money-pos { color: var(--lime); }
+.money-neg { color: var(--hot); }
+.money-chips { margin-bottom: 12px; }
+.money-chips .chip .ico { width: 14px; height: 14px; vertical-align: -2px; }
+.money-month { margin: 14px 0 2px; }
+.money-month:first-child { margin-top: 10px; }
+.money-row { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; padding: 10px 0; border-bottom: 1px solid var(--line); background: none; color: inherit; }
+.money-row:last-child { border-bottom: 0; }
+.money-date { width: 30px; flex: none; text-align: center; font-size: 15px; position: relative; }
+.money-date i { display: block; margin: 3px auto 0; width: 18px; height: 18px; border-radius: 50%; background: var(--card-2); font-style: normal; font-size: 10px; font-weight: 700; line-height: 18px; color: var(--text-2); }
+.money-txt { flex: 1; min-width: 0; }
+.money-txt b { display: block; font-weight: 600; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.money-txt .small { display: block; }
+.money-row > span:last-child { text-align: right; font-size: 11px; flex: none; }
+.money-row .money-pos b, .money-row .money-neg b { display: block; font-size: 15px; font-variant-numeric: tabular-nums; }
+.money-row.settle .money-txt b { color: var(--text-2); }
+.money-preview { min-height: 20px; margin: 12px 0 4px; font-size: 14px; color: var(--text-2); }

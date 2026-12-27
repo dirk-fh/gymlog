@@ -1,5 +1,6 @@
 import { EXERCISES, OUTDOOR, GROUPS, MUSCLES, musclesOf } from './exercises.js';
 import { pictoSvg } from './pictograms.js';
+import { parseCents, fmtEur, centsInput, myPartFor, mergeExpenses, balances, settleEntries } from './expenses.js';
 import { FLOW, CYCLE_COMPLAINTS, MEAL_COMPLAINTS, MEALS, normDay, hasEntry, PHASES, keyOf, parseKey, addDays, diffDays, todayKey, cycleInfo, dayStatus, analyze, rangeOf, buildXlsx, buildPdf, buildDoctorPdf, mealSuggestions, trainingByPhase, symptomMeal, symptomTime } from './diary.js';
 import { GOALS, LEVELS, WEEKDAYS, generatePlan, recommend, exerciseTargets, fmtKg, e1rm, exerciseById, plateau } from './coach.js';
 import * as db from './store.js';
@@ -1429,7 +1430,8 @@ function buildShared() {
   }
   const cut = Date.now() - 30 * 86400000;
   const kudos = Object.fromEntries(Object.entries(db.setting('kudos') || {}).filter(([, t]) => new Date(t).getTime() >= cut));
-  return { v: 1, name: p.name, color: p.color, shareTrainings: shareTr, trainings, cycle, kudos, lists: sharedLists() };
+  // Ausgaben werden immer geteilt – sonst stimmt die gemeinsame Bilanz nicht
+  return { v: 1, name: p.name, color: p.color, shareTrainings: shareTr, trainings, cycle, kudos, lists: sharedLists(), exp: myExpenses(), groups: myGroups() };
 }
 async function publishNow() {
   if (!isPaired()) return;
@@ -2671,7 +2673,7 @@ function recipeEditor(r) {
 const LISTS = [
   { k: 'wish', label: 'Wünsche', title: 'Wunschliste', add: 'Was wünschst du dir?', done: 'Bekommen', note: 'z. B. Größe M, Farbe Blau, Preis', empty: 'Sammle hier Geschenkideen für dich – mit Link oder Notiz, z. B. Größe oder Farbe.' },
   { k: 'date', label: 'Dates', title: 'Dates & Bucket-List', add: 'Neue Idee, z. B. Picknick am See', done: 'Erledigt', note: 'z. B. Ort, Kosten, beste Jahreszeit', empty: 'Ideen für gemeinsame Abende und Ausflüge – und Dinge, die ihr einmal im Leben machen wollt.' },
-  { k: 'watch', label: 'Filme & Serien', title: 'Filme & Serien', add: 'Titel hinzufügen', done: 'Gesehen', note: 'z. B. Netflix, empfohlen von …', empty: 'Alles, was ihr noch schauen wollt.' },
+  { k: 'watch', label: 'Filme', title: 'Filme & Serien', add: 'Titel hinzufügen', done: 'Gesehen', note: 'z. B. Netflix, empfohlen von …', empty: 'Alles, was ihr noch schauen wollt.' },
 ];
 const LIST_KINDS = { date: [['date', 'Date-Idee'], ['bucket', 'Bucket-List']], watch: [['film', 'Film'], ['serie', 'Serie']] };
 const kindLabel = (k, v) => (LIST_KINDS[k] || []).find(x => x[0] === v)?.[1] || '';
@@ -2692,8 +2694,14 @@ function sharedLists() {
   return out;
 }
 
+const LIST_TABS = () => [...LISTS.map(l => [l.k, l.label]), ['money', 'Ausgaben']];
+const listSeg = tab => `<div class="seg plan-seg" style="margin-bottom:12px">${LIST_TABS().map(([k, l]) => `<button class="${k === tab ? 'on' : ''}" data-lt="${k}">${l}</button>`).join('')}</div>`;
+const bindListSeg = () => $$('[data-lt]').forEach(b => b.onclick = () => { listTab = b.dataset.lt; prefs.listTab = listTab; savePrefs(); renderListen(); });
+
 function renderListen() {
-  const tab = LISTS.some(l => l.k === (listTab || prefs.listTab)) ? (listTab || prefs.listTab) : 'wish';
+  const want = listTab || prefs.listTab;
+  const tab = LIST_TABS().some(([k]) => k === want) ? want : 'wish';
+  if (tab === 'money') return renderMoney();
   const L = LISTS.find(l => l.k === tab);
   const mine = myLists()[L.k];
   const paired = isPaired(), pName = partnerName(), shareOn = listShareOn(L.k);
@@ -2716,7 +2724,7 @@ function renderListen() {
 
   view.innerHTML = `
     ${topBar(L.title, paired ? (shareOn ? `Geteilt mit ${esc(pName)}` : 'Privat – nur für dich') : 'Nur für dich')}
-    <div class="seg plan-seg" style="margin-bottom:12px">${LISTS.map(l => `<button class="${l.k === tab ? 'on' : ''}" data-lt="${l.k}">${l.label}</button>`).join('')}</div>
+    ${listSeg(tab)}
     ${paired ? `<button class="list-share" id="lshare">${shareOn ? ICON.users : ICON.lock}<span>${shareOn ? `<b>Geteilt mit ${esc(pName)}</b> · private Einträge ausgenommen` : `<b>Privat</b> · ${esc(pName)} sieht diese Liste nicht`}</span><span class="muted" style="margin-left:auto">›</span></button>` : ''}
     <form class="list-add" id="ladd"><input class="input" id="lin" placeholder="${esc(L.add)}" maxlength="120" autocomplete="off" enterkeyhint="done"><button class="btn btn-lime" aria-label="Hinzufügen">${ICON.plus}</button></form>
     ${randomPool.length >= 2 ? '<button class="btn btn-ghost btn-block" id="lrand" style="margin-bottom:14px">🎲 Zufällige Idee</button>' : ''}
@@ -2727,8 +2735,7 @@ function renderListen() {
       <div class="card li-card">${theirs.map(theirRow).join('')}</div>
       <p class="tiny-hint">Was du als besorgt markierst, sieht ${esc(pName)} nicht.</p></div>` : ''}
     ${!paired && db.cloudEnabled ? '<p class="tiny-hint section">Verbinde dich in den Einstellungen mit deinem Partner, um Listen zu teilen.</p>' : ''}`;
-  bindTop();
-  $$('[data-lt]').forEach(b => b.onclick = () => { listTab = b.dataset.lt; prefs.listTab = listTab; savePrefs(); renderListen(); });
+  bindTop(); bindListSeg();
   $('#lshare')?.addEventListener('click', listShareSheet);
   $('#ladd').onsubmit = e => {
     e.preventDefault();
@@ -2818,6 +2825,199 @@ function randomIdeaSheet(pool) {
   });
 }
 
+// ---------- Ausgaben zu zweit (unter Listen) ----------
+// Rechenlogik in expenses.js. Eigene Einträge und Gruppen liegen in den Profil-Einstellungen;
+// die der verbundenen Person kommen aus der Partner-Zusammenfassung (exp, groups).
+let moneyGroup = 'all';
+const myExpenses = () => db.setting('expenses') || [];
+const saveExpenses = l => db.setSetting('expenses', l);
+const myGroups = () => db.setting('expGroups') || [];
+function moneyData() {
+  const pd = isPaired() ? (partnerState().data || {}) : {};
+  const list = mergeExpenses(myExpenses(), pd.exp || []);
+  const seen = new Set(); const groups = [{ id: '', name: 'Allgemein', own: true }];
+  for (const [g, own] of [...myGroups().map(g => [g, true]), ...(pd.groups || []).map(g => [g, false])]) if (!seen.has(g.id)) { seen.add(g.id); groups.push({ ...g, own }); }
+  // Einträge, deren Gruppe es nicht mehr gibt, zählen zu „Allgemein“
+  for (const e of list) if (e.group && !seen.has(e.group)) e.group = '';
+  return { list, groups, bal: balances(list) };
+}
+const groupName = (groups, id) => groups.find(g => g.id === (id || ''))?.name || 'Allgemein';
+const signedEur = c => `${c > 0 ? '+' : c < 0 ? '−' : ''}${fmtEur(Math.abs(c))}`;
+
+function renderMoney() {
+  const P = partnerName(), paired = isPaired();
+  const { list, groups, bal } = moneyData();
+  if (moneyGroup !== 'all' && !groups.some(g => g.id === moneyGroup)) moneyGroup = 'all';
+  const scopeBal = moneyGroup === 'all' ? bal.total : (bal.by[moneyGroup] || 0);
+  const shown = moneyGroup === 'all' ? list : list.filter(e => (e.group || '') === moneyGroup);
+  const balTxt = c => c > 0 ? `${esc(P)} schuldet dir <b>${fmtEur(c)}</b>` : c < 0 ? `Du schuldest ${esc(P)} <b>${fmtEur(-c)}</b>` : 'Alles ausgeglichen';
+  const used = groups.filter(g => list.some(e => (e.group || '') === g.id));
+  const curGroup = groups.find(g => g.id === moneyGroup);
+  let month = '';
+  const rows = shown.map(e => {
+    const m = new Date(e.date + 'T12:00:00').toLocaleDateString('de-DE', { month: 'long', year: 'numeric' });
+    const head = m !== month ? `<p class="eyebrow money-month">${m}</p>` : ''; month = m;
+    const who = e.settle ? (e.paidByMe ? `Du hast ${esc(P)} ${fmtEur(e.amount)} gegeben` : `${esc(P)} hat dir ${fmtEur(e.amount)} gegeben`)
+      : `${e.paidByMe ? 'Du hast' : `${esc(P)} hat`} ${fmtEur(e.amount)} bezahlt`;
+    const right = e.settle ? '<span class="small muted">Ausgleich</span>'
+      : e.net > 0 ? `<span class="money-pos">du bekommst<b>${fmtEur(e.net)}</b></span>` : e.net < 0 ? `<span class="money-neg">du schuldest<b>${fmtEur(-e.net)}</b></span>` : '<span class="small muted">nicht geteilt</span>';
+    return `${head}<button class="money-row ${e.settle ? 'settle' : ''}" data-exp="${esc(e.id)}" data-own="${e.own ? 1 : ''}">
+      <span class="money-date"><b>${new Date(e.date + 'T12:00:00').getDate()}.</b>${e.own ? '' : `<i title="angelegt von ${esc(P)}">${esc(P[0]?.toUpperCase() || '?')}</i>`}</span>
+      <span class="money-txt"><b>${esc(e.settle ? 'Ausgleich' : e.desc)}</b><span class="small muted">${who}${moneyGroup === 'all' && e.group ? ` · ${esc(groupName(groups, e.group))}` : ''}</span></span>
+      ${right}</button>`;
+  }).join('');
+
+  view.innerHTML = `
+    ${topBar('Ausgaben', paired ? `Gemeinsam mit ${esc(P)}` : 'Zu zweit Kosten teilen')}
+    ${listSeg('money')}
+    <div class="card money-hero ${scopeBal > 0 ? 'pos' : scopeBal < 0 ? 'neg' : ''}">
+      <p class="eyebrow">${moneyGroup === 'all' ? 'Bilanz gesamt' : `Bilanz · ${esc(curGroup.name)}`}</p>
+      <div class="money-total">${balTxt(scopeBal)}</div>
+      ${moneyGroup === 'all' && used.length > 1 ? `<div class="money-groups">${used.map(g => `<button data-mg="${esc(g.id)}"><span>${esc(g.name)}</span><b class="${(bal.by[g.id] || 0) > 0 ? 'money-pos' : (bal.by[g.id] || 0) < 0 ? 'money-neg' : 'muted'}">${signedEur(bal.by[g.id] || 0)}</b></button>`).join('')}</div>` : ''}
+    </div>
+    <div class="chip-row money-chips">${[{ id: 'all', name: 'Alle' }, ...groups].map(g => `<button class="chip ${moneyGroup === g.id ? 'on' : ''}" data-mg="${esc(g.id)}">${esc(g.name)}</button>`).join('')}<button class="chip" id="mgNew">${ICON.plus} Gruppe</button></div>
+    <div class="row" style="gap:10px;margin-bottom:14px">
+      <button class="btn btn-lime" id="expAdd" style="flex:1">${ICON.plus} Ausgabe</button>
+      ${scopeBal ? '<button class="btn btn-ghost" id="expSettle" style="flex:1">Ausgleichen</button>' : ''}
+    </div>
+    ${moneyGroup !== 'all' && moneyGroup !== '' ? `<button class="link-btn small muted" id="mgEdit" style="margin:-4px 0 12px">${ICON.edit} Gruppe „${esc(curGroup.name)}“ bearbeiten</button>` : ''}
+    ${shown.length ? `<div class="card li-card">${rows}</div>` : `<div class="info-box">${moneyGroup === 'all' ? `Trag hier ein, was ihr füreinander bezahlt habt. Die App rechnet aus, wer wem wie viel schuldet. Für Bereiche wie Garten oder Urlaub kannst du eigene Gruppen anlegen.` : 'In dieser Gruppe gibt es noch keine Einträge.'}</div>`}
+    ${!paired && db.cloudEnabled ? '<p class="tiny-hint section">Verbinde dich in den Einstellungen mit deinem Partner – dann seht ihr beide dieselben Ausgaben und dieselbe Bilanz.</p>' : ''}
+    ${paired ? `<p class="tiny-hint section">Einträge von ${esc(P)} sind mit „${esc(P[0]?.toUpperCase() || '?')}“ markiert und können nur von ${esc(P)} geändert werden.</p>` : ''}`;
+  bindTop(); bindListSeg();
+  $$('[data-mg]').forEach(b => b.onclick = () => { moneyGroup = b.dataset.mg; renderMoney(); });
+  $('#mgNew').onclick = () => groupSheet(null);
+  $('#mgEdit')?.addEventListener('click', () => groupSheet(curGroup));
+  $('#expAdd').onclick = () => expenseSheet(null);
+  $('#expSettle')?.addEventListener('click', () => settleSheet());
+  $$('[data-exp]').forEach(b => b.onclick = () => {
+    if (b.dataset.own) return expenseSheet(myExpenses().find(e => e.id === b.dataset.exp) || null);
+    toast(`Angelegt von ${P} – nur ${P} kann das ändern`);
+  });
+  const before = JSON.stringify([partnerState().data?.exp, partnerState().data?.groups]);
+  refreshPartner().then(() => { if (route.last === 'listen' && $('#sheet').hidden && JSON.stringify([partnerState().data?.exp, partnerState().data?.groups]) !== before) renderMoney(); });
+}
+
+function expenseSheet(orig) {
+  const P = partnerName(); const { groups } = moneyData();
+  let paidBy = orig?.paidBy || 'me', split = orig?.split || 'half', group = orig ? (orig.group || '') : (moneyGroup === 'all' ? '' : moneyGroup);
+  if (orig?.settle) return settleSheet(orig);
+  const chips = (name, opts, cur) => `<div class="chip-row wrap" data-chips="${name}">${opts.map(([v, l]) => `<button type="button" class="chip ${cur === v ? 'on' : ''}" data-v="${esc(v)}">${esc(l)}</button>`).join('')}</div>`;
+  const splitOpts = () => [['half', 'Halb / halb'], ['other', paidBy === 'me' ? `Komplett für ${P}` : 'Komplett für mich'], ['custom', 'Anders aufteilen']];
+  openSheet(`<div class="sheet-grip"></div>
+    <div class="row between" style="margin-bottom:12px"><h2 class="h-display h-lg">${orig ? 'Ausgabe' : 'Neue Ausgabe'}</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    <div class="field"><label for="exDesc">Wofür?</label><input id="exDesc" class="input" maxlength="80" placeholder="z. B. Einkauf, Blumenerde, Tanken" value="${esc(orig?.desc || '')}" autocomplete="off"></div>
+    <div class="body-when">
+      <div class="field"><label for="exAmt">Betrag (€)</label><input id="exAmt" class="input" inputmode="decimal" placeholder="0,00" value="${orig ? centsInput(orig.amount) : ''}" autocomplete="off"></div>
+      <div class="field"><label for="exDate">Datum</label><input id="exDate" class="input" type="date" value="${orig?.date || todayKey()}" max="${todayKey()}"></div>
+    </div>
+    <p class="eyebrow" style="margin-top:4px">Gruppe</p>${chips('group', groups.map(g => [g.id, g.name]), group)}
+    <p class="eyebrow" style="margin-top:14px">Bezahlt von</p>${chips('paid', [['me', 'Mir'], ['other', P]], paidBy)}
+    <p class="eyebrow" style="margin-top:14px">Aufteilung</p><div id="exSplit">${chips('split', splitOpts(), split)}</div>
+    <div class="field" id="exCustomBox" ${split === 'custom' ? '' : 'hidden'} style="margin-top:10px"><label for="exMine">Mein Anteil (€)</label><input id="exMine" class="input" inputmode="decimal" placeholder="0,00" value="${orig?.split === 'custom' ? centsInput(orig.myPart) : ''}" autocomplete="off"></div>
+    <p class="money-preview" id="exPrev"></p>
+    <div class="err" id="exErr"></div>
+    <button class="btn btn-lime btn-block" id="exSave">Speichern</button>
+    ${orig ? '<button class="btn btn-block btn-danger" id="exDel" style="background:transparent;margin-top:8px">Löschen</button>' : ''}`, body => {
+    const amount = () => parseCents($('#exAmt', body).value);
+    const calc = () => {
+      const a = amount(); if (!a) return null;
+      let other = split;
+      // Aufteilung immer aus meiner Sicht speichern: „komplett für die andere Person“ hängt davon ab, wer bezahlt hat
+      if (split === 'other') other = paidBy === 'me' ? 'other' : 'me';
+      const mine = split === 'custom' ? parseCents($('#exMine', body).value) : 0;
+      if (split === 'custom' && (mine === null || mine > a)) return { err: 'Dein Anteil muss zwischen 0 und dem Betrag liegen.' };
+      return { amount: a, myPart: myPartFor(other, a, mine) };
+    };
+    const preview = () => {
+      const c = calc(); const el = $('#exPrev', body);
+      if (!c || c.err) { el.textContent = c?.err || ''; return; }
+      const net = paidBy === 'me' ? c.amount - c.myPart : -c.myPart;
+      el.innerHTML = net > 0 ? `→ ${esc(P)} schuldet dir <b>${fmtEur(net)}</b>` : net < 0 ? `→ Du schuldest ${esc(P)} <b>${fmtEur(-net)}</b>` : '→ Nicht geteilt, nur zur Übersicht';
+    };
+    const bindChips = () => $$('[data-chips] .chip', body).forEach(b => b.onclick = () => {
+      const box = b.closest('[data-chips]'); const name = box.dataset.chips; const v = b.dataset.v;
+      $$('.chip', box).forEach(x => x.classList.toggle('on', x === b));
+      if (name === 'group') group = v;
+      if (name === 'paid') { paidBy = v; $('#exSplit', body).innerHTML = chips('split', splitOpts(), split); bindChips(); }
+      if (name === 'split') { split = v; $('#exCustomBox', body).hidden = v !== 'custom'; }
+      preview();
+    });
+    bindChips();
+    $('#exAmt', body).oninput = preview; $('#exMine', body).oninput = preview;
+    // „Komplett für …“ beim Bearbeiten wiederherstellen
+    if (orig && orig.split === 'other') split = 'other';
+    preview();
+    $('#exSave', body).onclick = () => {
+      const desc = $('#exDesc', body).value.trim();
+      const c = calc();
+      if (!desc) { $('#exErr', body).textContent = 'Wofür war die Ausgabe?'; return; }
+      if (!c) { $('#exErr', body).textContent = 'Bitte einen Betrag eintragen, z. B. 12,50.'; return; }
+      if (c.err) { $('#exErr', body).textContent = c.err; return; }
+      const e = { id: orig?.id || db.uid(), at: orig?.at || new Date().toISOString(), date: $('#exDate', body).value || todayKey(), desc, amount: c.amount, myPart: c.myPart, paidBy, split, ...(group ? { group } : {}) };
+      saveExpenses([...myExpenses().filter(x => x.id !== e.id), e]); closeSheet(); renderMoney();
+      toast(orig ? 'Gespeichert' : 'Ausgabe eingetragen');
+    };
+    $('#exDel', body)?.addEventListener('click', () => { if (!confirm(`„${orig.desc}“ löschen?`)) return; saveExpenses(myExpenses().filter(x => x.id !== orig.id)); closeSheet(); renderMoney(); });
+  });
+}
+
+function settleSheet(orig) {
+  const P = partnerName(); const { groups, bal } = moneyData();
+  const scope = orig ? (orig.group || '') : moneyGroup;
+  const b = orig ? (orig.paidBy === 'me' ? -orig.amount : orig.amount) : (scope === 'all' ? bal.total : (bal.by[scope] || 0));
+  const scopeName = scope === 'all' ? 'alle Gruppen' : groupName(groups, scope);
+  openSheet(`<div class="sheet-grip"></div>
+    <div class="row between" style="margin-bottom:8px"><h2 class="h-display h-lg">Ausgleichen</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    <p class="muted" style="margin:0 0 14px">${b < 0 ? `Du gibst ${esc(P)} Geld` : `${esc(P)} gibt dir Geld`} · ${esc(scopeName)}</p>
+    <div class="body-when">
+      <div class="field"><label for="stAmt">Betrag (€)</label><input id="stAmt" class="input" inputmode="decimal" value="${centsInput(Math.abs(b))}" autocomplete="off"></div>
+      <div class="field"><label for="stDate">Datum</label><input id="stDate" class="input" type="date" value="${orig?.date || todayKey()}" max="${todayKey()}"></div>
+    </div>
+    ${scope === 'all' && !orig && Object.values(bal.by).filter(Boolean).length > 1 ? '<p class="tiny-hint">Beim vollen Betrag werden alle Gruppen einzeln auf null gesetzt.</p>' : ''}
+    <div class="err" id="stErr"></div>
+    <button class="btn btn-lime btn-block section" id="stSave">${orig ? 'Speichern' : 'Als bezahlt eintragen'}</button>
+    ${orig ? '<button class="btn btn-block btn-danger" id="stDel" style="background:transparent;margin-top:8px">Löschen</button>' : ''}`, body => {
+    $('#stSave', body).onclick = () => {
+      const amt = parseCents($('#stAmt', body).value);
+      if (!amt) { $('#stErr', body).textContent = 'Bitte einen Betrag eintragen.'; return; }
+      const base = { id: orig?.id || db.uid(), at: orig?.at || new Date().toISOString(), date: $('#stDate', body).value || todayKey(), desc: 'Ausgleich' };
+      const entries = orig ? [{ ...orig, ...base, amount: amt, myPart: orig.paidBy === 'me' ? 0 : amt }]
+        : settleEntries(bal, scope, amt, base);
+      const ids = new Set(entries.map(e => e.id));
+      saveExpenses([...myExpenses().filter(x => !ids.has(x.id)), ...entries]); closeSheet(); renderMoney();
+      toast('Ausgleich eingetragen');
+    };
+    $('#stDel', body)?.addEventListener('click', () => { if (!confirm('Diesen Ausgleich löschen?')) return; saveExpenses(myExpenses().filter(x => x.id !== orig.id)); closeSheet(); renderMoney(); });
+  });
+}
+
+function groupSheet(g) {
+  const P = partnerName();
+  if (g && !g.own) { toast(`Diese Gruppe hat ${P} angelegt – nur ${P} kann sie ändern`); return; }
+  const { list } = moneyData(); const usedBy = g ? list.filter(e => (e.group || '') === g.id).length : 0;
+  openSheet(`<div class="sheet-grip"></div>
+    <div class="row between" style="margin-bottom:12px"><h2 class="h-display h-lg">${g ? 'Gruppe bearbeiten' : 'Neue Gruppe'}</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    <p class="small muted" style="margin:0 0 12px">Für Ausgaben, die ihr gesondert sehen wollt, z. B. Garten, Urlaub oder Auto. Alles fließt trotzdem in die Gesamtbilanz.</p>
+    <div class="field"><label for="grName">Name</label><input id="grName" class="input" maxlength="30" placeholder="z. B. Garten" value="${esc(g?.name || '')}" autocomplete="off"></div>
+    <div class="err" id="grErr"></div>
+    <button class="btn btn-lime btn-block" id="grSave">${g ? 'Speichern' : 'Gruppe anlegen'}</button>
+    ${g ? `<button class="btn btn-block btn-danger" id="grDel" style="background:transparent;margin-top:8px" ${usedBy ? 'disabled' : ''}>Gruppe löschen</button>${usedBy ? `<p class="tiny-hint" style="text-align:center">Löschen geht erst, wenn die Gruppe leer ist (${usedBy} ${usedBy === 1 ? 'Eintrag' : 'Einträge'}).</p>` : ''}` : ''}`, body => {
+    $('#grSave', body).onclick = () => {
+      const name = $('#grName', body).value.trim();
+      if (!name) { $('#grErr', body).textContent = 'Gib der Gruppe einen Namen.'; return; }
+      if (moneyData().groups.some(x => x.id !== g?.id && x.name.toLowerCase() === name.toLowerCase())) { $('#grErr', body).textContent = 'Eine Gruppe mit diesem Namen gibt es schon.'; return; }
+      const id = g?.id || db.uid();
+      db.setSetting('expGroups', [...myGroups().filter(x => x.id !== id), { id, name }]);
+      moneyGroup = id; closeSheet(); renderMoney();
+    };
+    $('#grDel', body)?.addEventListener('click', () => {
+      if (!confirm(`Gruppe „${g.name}“ löschen?`)) return;
+      db.setSetting('expGroups', myGroups().filter(x => x.id !== g.id)); moneyGroup = 'all'; closeSheet(); renderMoney();
+    });
+  });
+}
+
 // ---------- Einstellungen: Unterfenster ----------
 const subHead = title => `<div class="sheet-grip"></div>
   <div class="row between" style="margin-bottom:14px;gap:10px"><button class="icon-btn" data-back aria-label="Zurück zu den Einstellungen">${ICON.back}</button><h2 class="h-display h-lg" style="margin:0;flex:1">${title}</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>`;
@@ -2826,7 +3026,7 @@ const FEATURES = [
   { id: 'fdiary', label: 'Zyklus', hint: 'Periode, fruchtbare Tage und Zyklus-Beschwerden', on: () => !!db.setting('diary') },
   { id: 'fmeals', label: 'Essen', hint: 'Mahlzeiten, Supplements und Beschwerden nach dem Essen', on: () => mealsEnabled() },
   { id: 'frecipes', label: 'Rezepte', hint: 'Eure Rezeptsammlung – gemeinsam mit der verbundenen Person', on: () => recipesEnabled() },
-  { id: 'flists', label: 'Listen', hint: 'Wünsche, Dates & Bucket-List, Filme & Serien', on: () => listsEnabled() },
+  { id: 'flists', label: 'Listen', hint: 'Wünsche, Dates & Bucket-List, Filme & Serien, gemeinsame Ausgaben', on: () => listsEnabled() },
 ];
 const featureSummary = () => { const on = FEATURES.filter(f => f.on()).map(f => f.label); return on.length ? `An: ${on.join(', ')}` : 'Zyklus, Essen, Rezepte und Listen einblenden'; };
 
