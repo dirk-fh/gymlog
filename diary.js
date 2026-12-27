@@ -403,7 +403,7 @@ export async function buildDoctorPdf({ diary, info, from, to, name }) {
   const pages = doc.getNumberOfPages();
   for (let i = 1; i <= pages; i++) {
     doc.setPage(i); doc.setFont('helvetica', 'normal'); doc.setFontSize(7.5); doc.setTextColor(140);
-    doc.text('Eigene Aufzeichnungen aus der App Gymlog. Schätzungen – keine Verhütungsmethode und kein ärztlicher Befund.', L, 290);
+    doc.text('Eigene Aufzeichnungen aus der App Obelix. Schätzungen – keine Verhütungsmethode und kein ärztlicher Befund.', L, 290);
     if (pages > 1) doc.text(`Seite ${i} von ${pages}`, R, 290, { align: 'right' });
   }
   return doc.output('blob');

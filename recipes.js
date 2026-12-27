@@ -1,5 +1,5 @@
 // Rezepte: Webseiten-Daten (schema.org) in ein einheitliches Rezept umwandeln und
-// daraus ein PDF im Gymlog-Rezeptlayout erzeugen. Läuft komplett im Browser.
+// daraus ein PDF im Obelix-Rezeptlayout erzeugen. Läuft komplett im Browser.
 
 // ---------- Rezept-Format ----------
 // { id, kind: 'recipe' | 'pdf', title, subtitle, category, intro, servings, prep, cook, total,

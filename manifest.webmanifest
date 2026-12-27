@@ -1,7 +1,7 @@
 {
-  "name": "Gymlog – Trainingstagebuch",
-  "short_name": "Gymlog",
-  "description": "Trainingsfortschritt im Fitnessstudio dokumentieren",
+  "name": "Obelix – Training, Essen & Rezepte",
+  "short_name": "Obelix",
+  "description": "Training, Zyklus, Essen und Rezepte – für euch beide",
   "lang": "de",
   "start_url": "./#/home",
   "scope": "./",

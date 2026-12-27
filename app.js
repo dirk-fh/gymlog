@@ -110,7 +110,8 @@ function route() {
   const fn = routes[name] || renderHome;
   $('#tabbar').hidden = name === 'training';
   applyTabOrder(); applyAccent();
-  $$('#tabbar a').forEach(a => a.classList.toggle('on', a.dataset.tab === name));
+  const tabName = name === 'uebungen' || name === 'fortschritt' ? 'plan' : name;
+  $$('#tabbar a').forEach(a => a.classList.toggle('on', a.dataset.tab === tabName));
   if (name !== 'training') stopRest();
   if (name !== route.last) window.scrollTo(0, 0);
   route.last = name;
@@ -125,7 +126,7 @@ let needsLogin = false;
 function renderLogin() {
   view.innerHTML = `
     <form class="welcome" id="loginForm" novalidate>
-      <p class="eyebrow">Dein Trainingstagebuch</p>
+      <p class="eyebrow brand"><img src="icon.svg" alt="" width="28" height="28">Obelix</p>
       <h1 class="h-display big">Stärker<br><span class="lime">als letzte</span><br>Woche.</h1>
       <p class="muted">Melde dich an. Deine Daten sind privat und auf all deinen Geräten gleich.</p>
       <div class="field"><label for="lmail">E-Mail</label><input id="lmail" class="input" type="email" autocomplete="username" inputmode="email" placeholder="name@beispiel.de"></div>
@@ -163,7 +164,7 @@ function renderWelcome() {
   const locals = db.cloudEnabled ? db.localProfiles() : [];
   view.innerHTML = `
     <div class="welcome">
-      <p class="eyebrow">Dein Trainingstagebuch</p>
+      <p class="eyebrow brand"><img src="icon.svg" alt="" width="28" height="28">Obelix</p>
       <h1 class="h-display big">Stärker<br><span class="lime">als letzte</span><br>Woche.</h1>
       ${locals.length ? `<p class="muted">Auf diesem Gerät gibt es schon Trainingsdaten. Übernimm sie in dein Konto oder starte neu.</p>
         <div class="profile-pick">${locals.map(p => `<button data-adopt="${p.id}"><span class="avatar" style="background:${p.color}">${esc(p.name[0]?.toUpperCase())}</span>${esc(p.name)}<span class="small muted" style="margin-left:auto">${p.count} Trainings übernehmen</span></button>`).join('')}</div>
@@ -289,7 +290,8 @@ function topBar(title, sub) {
     <button class="avatar" id="avatar" style="background:var(--lime)" aria-label="${db.cloudEnabled ? 'Konto' : 'Profil wechseln'}" data-sync="${db.cloudEnabled ? db.syncStatus() : ''}">${esc(p.name[0]?.toUpperCase())}</button>
   </div>`;
 }
-function bindTop() { $('#avatar')?.addEventListener('click', profileSheet); }
+function bindTop() { $('#avatar')?.addEventListener('click', profileSheet); bindPlanSeg(); }
+const progTop = sub => topBar('Fortschritt', sub) + planSeg('fortschritt');
 
 // ---------- Home ----------
 function renderHome() {
@@ -335,12 +337,12 @@ function renderHome() {
     check: () => checkEnabled() ? checkHomeCard() : '',
     cycle: () => db.setting('diary') ? cycleHomeCard() : '',
     meals: () => mealsEnabled() ? mealHomeCard() : '',
-    myplans: () => active || !myPlans().length ? '' : `<div class="section"><div class="section-head"><h2 class="h-display h-md">Eigene Pläne</h2><a class="small muted" href="#/plan" id="myPlansAll">Bearbeiten ›</a></div>
+    myplans: () => active || !myPlans().length ? '' : `<div class="section"><div class="section-head"><h2 class="h-display h-md">Eigene Pläne</h2><a class="small muted" href="#/plan?eigene">Bearbeiten ›</a></div>
       <div class="myplan-row">${myPlans().map(mp => `<button class="myplan-card" data-mp="${mp.id}"><span class="thumbs">${mp.items.map(ex).filter(e => e && e.type !== 'cardio').slice(0, 3).map(e => img(e)).join('')}</span><b>${esc(mp.name)}</b><span class="small muted">${mp.items.length} Übungen</span><span class="mp-go">${ICON.play} Starten</span></button>`).join('')}</div></div>`,
     partner: () => `<div id="partnerSlot">${partnerCardHtml()}</div>`,
     recovery: () => `<div class="section"><div class="section-head"><h2 class="h-display h-md">Erholung</h2></div>${recoveryCard(!sessions.length)}</div>`,
     week: () => `<div class="section">
-      <div class="section-head"><h2 class="h-display h-md">Diese Woche</h2><a class="small muted" href="#/plan">Plan ›</a></div>
+      <div class="section-head"><h2 class="h-display h-md">Diese Woche</h2><a class="small muted" href="#/plan?woche">Plan ›</a></div>
       <div class="week">${WEEKDAYS.map((d, i) => {
         const date = new Date(wk); date.setDate(wk.getDate() + i);
         const done = sessions.some(s => sameDay(s.date, date));
@@ -382,7 +384,6 @@ function renderHome() {
   $('#freeStart')?.addEventListener('click', startFree);
   $('#otherTpl')?.addEventListener('click', pickTemplateSheet);
   $$('[data-mp]').forEach(b => b.onclick = () => startMyPlan(b.dataset.mp));
-  $('#myPlansAll')?.addEventListener('click', () => { planTab = 'eigene'; });
 }
 
 // ---------- Eigene Pläne ----------
@@ -395,9 +396,18 @@ function startMyPlan(id) {
   db.saveSession({ id: db.uid(), date: new Date().toISOString(), templateId: null, myPlanId: id, entries: mp.items.filter(ex).map(newEntry), finished: false });
   go('training');
 }
+// Reiter „Training“: Wochenplan · Eigene Pläne · Übungen. Der zuletzt genutzte Bereich öffnet sich wieder.
 let planTab = null;
-const planSeg = tab => `<div class="seg plan-seg" style="margin-bottom:16px"><button class="${tab === 'woche' ? 'on' : ''}" data-pt="woche">Wochenplan</button><button class="${tab === 'eigene' ? 'on' : ''}" data-pt="eigene">Eigene Pläne${myPlans().length ? ` (${myPlans().length})` : ''}</button></div>`;
-const bindPlanSeg = () => $$('[data-pt]').forEach(b => b.onclick = () => { planTab = b.dataset.pt; renderPlan.wizard = false; renderPlan(); });
+const setPlanTab = t => { planTab = t; if (prefs.trainTab !== t) { prefs.trainTab = t; savePrefs(); } };
+const planSeg = tab => `<div class="seg plan-seg" style="margin-bottom:16px">
+  <button class="${tab === 'woche' ? 'on' : ''}" data-pt="woche">Plan</button>
+  <button class="${tab === 'eigene' ? 'on' : ''}" data-pt="eigene">Eigene</button>
+  <button class="${tab === 'uebungen' ? 'on' : ''}" data-pt="uebungen">Übungen</button>
+  <button class="${tab === 'fortschritt' ? 'on' : ''}" data-pt="fortschritt">Fortschritt</button></div>`;
+const bindPlanSeg = () => $$('[data-pt]').forEach(b => b.onclick = () => {
+  const t = b.dataset.pt; setPlanTab(t); renderPlan.wizard = false;
+  if (t === 'uebungen' || t === 'fortschritt') go(t); else if (route.last === 'plan') renderPlan(); else go('plan');
+});
 
 function renderMyPlans() {
   const list = myPlans();
@@ -440,7 +450,7 @@ function myPlanEditor(orig, draft = null) {
       const list = myPlans().filter(x => x.id !== d.id);
       const i = myPlans().findIndex(x => x.id === d.id);
       list.splice(i < 0 ? list.length : i, 0, { id: d.id, name: d.name, items: d.items });
-      saveMyPlans(list); closeSheet(); toast('Plan gespeichert'); planTab = 'eigene';
+      saveMyPlans(list); closeSheet(); toast('Plan gespeichert'); setPlanTab('eigene');
       if (route.last === 'plan') renderPlan(); else if (route.last === 'home') renderHome();
     };
     $('#mpdel', body)?.addEventListener('click', () => {
@@ -938,7 +948,7 @@ function syncLockAudio(s) {
   a.play().catch(() => { if (lockAudio?.a === a) stopLockAudio(); });
   if ('mediaSession' in navigator) {
     try {
-      navigator.mediaSession.metadata = new MediaMetadata({ title: `Pause · ${fmtSec(s.rest.target)} min`, artist: ex(s.rest.exId)?.name || 'Gymlog', album: 'Gymlog Pausen-Timer', artwork: [{ src: 'icon-192.png', sizes: '192x192', type: 'image/png' }] });
+      navigator.mediaSession.metadata = new MediaMetadata({ title: `Pause · ${fmtSec(s.rest.target)} min`, artist: ex(s.rest.exId)?.name || 'Obelix', album: 'Obelix Pausen-Timer', artwork: [{ src: 'icon-192.png', sizes: '192x192', type: 'image/png' }] });
       navigator.mediaSession.setActionHandler('pause', () => stopLockAudio());
       navigator.mediaSession.setActionHandler('stop', () => stopLockAudio());
     } catch { /* ältere Browser */ }
@@ -971,8 +981,10 @@ function finishSession(s) {
 // ---------- Übungen ----------
 let exFilter = 'alle', exQuery = '';
 function renderUebungen() {
+  setPlanTab('uebungen');
   view.innerHTML = `
     ${topBar('Übungen', `${allExercises().length} im Katalog`)}
+    ${planSeg('uebungen')}
     <div class="search-wrap">${ICON.search}<input class="search" id="q" placeholder="Beinpresse" value="${esc(exQuery)}" autocomplete="off" aria-label="Übung suchen"></div>
     <div class="chips" id="chips">
       <button class="chip ${exFilter === 'alle' ? 'on' : ''}" data-g="alle">Alle</button>
@@ -980,7 +992,7 @@ function renderUebungen() {
       ${Object.entries(GROUPS).map(([k, g]) => `<button class="chip ${exFilter === k ? 'on' : ''}" data-g="${k}"><span class="dot" style="background:${g.color}"></span>${g.label}</button>`).join('')}
     </div>
     <div class="grid2 section" id="exgrid" style="margin-top:14px"></div>`;
-  bindTop();
+  bindTop(); bindPlanSeg();
   const draw = () => {
     const q = exQuery.toLowerCase();
     const favs = favExIds();
@@ -1165,7 +1177,11 @@ function shrinkImage(file, max) {
 // ---------- Plan ----------
 function renderPlan() {
   const plan = db.plan();
-  const tab = planTab || (plan || !myPlans().length ? 'woche' : 'eigene');
+  const q = location.hash.split('?')[1];
+  if (['woche', 'eigene', 'uebungen', 'fortschritt'].includes(q)) { setPlanTab(q); history.replaceState(null, '', '#/plan'); }
+  const tab = planTab || prefs.trainTab || (plan || !myPlans().length ? 'woche' : 'eigene');
+  if (tab === 'uebungen') { history.replaceState(null, '', '#/uebungen'); route.last = 'uebungen'; return renderUebungen(); }
+  if (tab === 'fortschritt') { history.replaceState(null, '', '#/fortschritt'); route.last = 'fortschritt'; return renderFortschritt(); }
   if (tab === 'eigene') return renderMyPlans();
   if (!plan || renderPlan.wizard) return renderWizard(plan);
   const g = GOALS[plan.goal];
@@ -1544,7 +1560,7 @@ function pairSheet() {
       $('#pcBox', body).innerHTML = `<div class="pair-code">${fmtCode(c)}</div><p class="small muted" style="margin:4px 0 10px;text-align:center">gilt bis ${new Date(exp || Date.now() + 864e5).toLocaleString('de-DE', { weekday: 'short', hour: '2-digit', minute: '2-digit' })} Uhr</p>
         <div class="row" style="gap:8px"><button class="btn btn-sm btn-ghost" id="pcShare" style="flex:1">Code senden</button><button class="btn btn-sm btn-ghost" id="pcDone" style="flex:1">Ist verbunden</button></div>`;
       $('#pcShare', body).onclick = async () => {
-        const text = `Verbinde dich mit mir in Gymlog: Profil → Mit Partner verbinden → Code ${fmtCode(c)}`;
+        const text = `Verbinde dich mit mir in Obelix: Profil → Mit Partner verbinden → Code ${fmtCode(c)}`;
         try { if (navigator.share) await navigator.share({ text }); else { await navigator.clipboard.writeText(text); toast('Text kopiert'); } } catch {}
       };
       $('#pcDone', body).onclick = async () => { await refreshPartner(true); if (isPaired()) { closeSheet(); toast('Verbunden'); route(); } else err('Noch nicht verbunden – die andere Person muss den Code eingeben.'); };
@@ -1567,20 +1583,21 @@ function pairSheet() {
 }
 
 function renderFortschritt() {
+  setPlanTab('fortschritt');
   const sessions = db.sessions().filter(s => s.finished);
   const tabs = [['trainings', 'Trainings'], ['statistik', 'Statistik'], ['koerper', 'Körper']];
   const seg = `<div class="seg" id="ptab" style="margin-bottom:14px">${tabs.map(([k, l]) => `<button class="${progTab === k ? 'on' : ''}" data-v="${k}">${l}</button>`).join('')}</div>`;
   const bindSeg = () => $$('#ptab button').forEach(b => b.onclick = () => { progTab = b.dataset.v; renderFortschritt(); });
   if (progTab === 'koerper') { renderBody(seg); bindSeg(); return; }
   if (!sessions.length) {
-    view.innerHTML = `${topBar('Fortschritt', 'Deine Entwicklung')}${seg}<div class="hero hero-rest"><span class="tag">Noch leer</span><h2 class="h-display h-xl" style="margin:14px 0 8px">Erste Einheit<br>zählt.</h2><p class="muted" style="margin:0">Nach deinem ersten Training siehst du hier alle Trainings, Kurven, Bestwerte und dein Wochenvolumen.</p></div><button class="btn btn-sm btn-ghost section" id="outAdd">+ Training draußen</button>`;
+    view.innerHTML = `${progTop('Deine Entwicklung')}${seg}<div class="hero hero-rest"><span class="tag">Noch leer</span><h2 class="h-display h-xl" style="margin:14px 0 8px">Erste Einheit<br>zählt.</h2><p class="muted" style="margin:0">Nach deinem ersten Training siehst du hier alle Trainings, Kurven, Bestwerte und dein Wochenvolumen.</p></div><button class="btn btn-sm btn-ghost section" id="outAdd">+ Training draußen</button>`;
     bindTop(); bindSeg(); $('#outAdd').onclick = () => outdoorSheet(); return;
   }
   if (progTab === 'trainings') { renderTrainings(sessions, seg); bindSeg(); return; }
 
   const trained = [...new Set(sessions.flatMap(s => s.entries.map(e => e.exId)))].map(ex).filter(e => e && e.type !== 'cardio' && !e.hold);
   if (!trained.length) {
-    view.innerHTML = `${topBar('Fortschritt', `${sessions.length} Trainings`)}${seg}${outdoorStatsCard(sessions)}<div class="card section"><p class="muted" style="margin:0">Die Kraft-Statistik erscheint, sobald du eine Kraftübung trainiert hast.</p></div>`;
+    view.innerHTML = `${progTop(`${sessions.length} Trainings`)}${seg}${outdoorStatsCard(sessions)}<div class="card section"><p class="muted" style="margin:0">Die Kraft-Statistik erscheint, sobald du eine Kraftübung trainiert hast.</p></div>`;
     bindTop(); bindSeg(); return;
   }
   if (!progEx || !trained.some(e => e.id === progEx)) progEx = trained[0].id;
@@ -1607,7 +1624,7 @@ function renderFortschritt() {
   }).filter(x => x.w > 0).sort((a, b) => b.w - a.w);
 
   view.innerHTML = `
-    ${topBar('Fortschritt', `${sessions.length} Trainings`)}
+    ${progTop(`${sessions.length} Trainings`)}
     ${seg}
     ${formStatsCard(sessions)}
     ${outdoorStatsCard(sessions)}
@@ -1639,7 +1656,7 @@ function renderTrainings(sessions, seg) {
   });
   const thisWeek = startOfWeek().getTime();
   view.innerHTML = `
-    ${topBar('Fortschritt', `${sessions.length} Trainings`)}
+    ${progTop(`${sessions.length} Trainings`)}
     ${seg}
     <button class="btn btn-sm btn-ghost" id="outAdd" style="margin-bottom:4px">+ Training draußen</button>
     ${[...byWeek.entries()].map(([k, list]) => {
@@ -2582,7 +2599,7 @@ function recipeEditor(r) {
 }
 
 // ---------- Reihenfolge der Leiste unten (pro Profil, wird mit dem Konto abgeglichen) ----------
-const DEFAULT_TABS = ['home', 'uebungen', 'plan', 'fortschritt', 'tagebuch', 'essen', 'rezepte'];
+const DEFAULT_TABS = ['home', 'plan', 'tagebuch', 'essen', 'rezepte'];
 function tabOrder() {
   const saved = (db.setting('tabOrder') || []).filter(t => DEFAULT_TABS.includes(t));
   return [...saved, ...DEFAULT_TABS.filter(t => !saved.includes(t))];
@@ -2934,7 +2951,7 @@ function renderBody(seg) {
   const d = pts.length > 1 ? pts[pts.length - 1].y - pts[0].y : 0;
 
   view.innerHTML = `
-    ${topBar('Fortschritt', 'Körperdaten')}
+    ${progTop('Körperdaten')}
     ${seg}
     ${log.length ? `
     <div class="card">

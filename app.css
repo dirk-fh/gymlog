@@ -696,3 +696,7 @@ body.cooking { overflow: hidden; }
 .cook-timer.over { background: var(--lime); color: var(--lime-ink); }
 .cook-done { font-family: var(--display); font-size: 30px; margin-top: 20px; }
 .cook-nav { display: flex; justify-content: space-between; color: var(--text-3); font-size: 14px; padding-top: 8px; }
+
+.eyebrow.brand { display: inline-flex; align-items: center; gap: 10px; font-size: 14px; letter-spacing: .12em; }
+.eyebrow.brand img { border-radius: 8px; }
+.plan-seg button { font-size: 13px; padding: 0 2px; letter-spacing: -.01em; }
