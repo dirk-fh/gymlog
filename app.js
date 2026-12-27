@@ -193,14 +193,15 @@ function profileSheet() {
   const cloud = db.cloudEnabled;
   openSheet(`
     <div class="sheet-grip"></div>
+    <div class="row between" style="margin-bottom:10px"><p class="eyebrow" style="margin:0">Einstellungen</p><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
     ${cloud ? `
-    <div class="row" style="gap:12px;margin-bottom:6px"><span class="avatar" style="background:${act.color}">${esc(act.name[0]?.toUpperCase())}</span><div><div class="h-display h-lg">${esc(act.name)}</div><div class="small muted">${esc(db.currentUser()?.email)}</div></div></div>
+    <div class="row" style="gap:12px;margin-bottom:6px"><span class="avatar" style="background:var(--lime)">${esc(act.name[0]?.toUpperCase())}</span><div><div class="h-display h-lg">${esc(act.name)}</div><div class="small muted">${esc(db.currentUser()?.email)}</div></div></div>
     <div class="info-box section" style="margin-top:12px"><b>${{ ok: 'Synchronisiert', pending: 'Wird gespeichert', offline: 'Offline', error: 'Fehler beim Hochladen' }[db.syncStatus()]}</b><br><span class="muted small">${SYNC_TEXT[db.syncStatus()]}</span></div>
     <button class="btn btn-ghost btn-block section" id="logout">Abmelden</button>
     <div class="err" id="lerr"></div>` : `
     <h2 class="h-display h-lg" style="margin-bottom:14px">Wer trainiert?</h2>
     <div class="profile-pick">
-      ${db.profiles().map(p => `<button data-id="${p.id}"><span class="avatar" style="background:${p.color}">${esc(p.name[0]?.toUpperCase())}</span>${esc(p.name)}${p.id === act.id ? '<span class="tag" style="margin-left:auto">aktiv</span>' : ''}</button>`).join('')}
+      ${db.profiles().map(p => `<button data-id="${p.id}"><span class="avatar" style="background:${p.id === act.id ? 'var(--lime)' : p.color}">${esc(p.name[0]?.toUpperCase())}</span>${esc(p.name)}${p.id === act.id ? '<span class="tag" style="margin-left:auto">aktiv</span>' : ''}</button>`).join('')}
     </div>
     <div class="section"><p class="eyebrow">Neues Profil</p>
       <div class="row"><input id="np" class="input" style="flex:1" placeholder="Name" maxlength="20" autocomplete="off"><button class="btn btn-sm" id="npadd">${ICON.plus}</button></div>
@@ -285,7 +286,7 @@ function topBar(title, sub) {
   const p = db.activeProfile();
   return `<div class="top">
     <div><p class="eyebrow">${esc(sub)}</p><h1 class="h-display h-lg">${title}</h1></div>
-    <button class="avatar" id="avatar" style="background:${p.color}" aria-label="${db.cloudEnabled ? 'Konto' : 'Profil wechseln'}" data-sync="${db.cloudEnabled ? db.syncStatus() : ''}">${esc(p.name[0]?.toUpperCase())}</button>
+    <button class="avatar" id="avatar" style="background:var(--lime)" aria-label="${db.cloudEnabled ? 'Konto' : 'Profil wechseln'}" data-sync="${db.cloudEnabled ? db.syncStatus() : ''}">${esc(p.name[0]?.toUpperCase())}</button>
   </div>`;
 }
 function bindTop() { $('#avatar')?.addEventListener('click', profileSheet); }
