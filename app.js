@@ -328,6 +328,7 @@ function renderHome() {
     quick: () => quick,
     cycle: () => db.setting('diary') ? cycleHomeCard() : '',
     meals: () => mealsEnabled() ? mealHomeCard() : '',
+    foodplan: () => recipesEnabled() ? foodPlanHomeCard() : '',
     myplans: () => active || !myPlans().length ? '' : `<div class="section"><div class="section-head"><h2 class="h-display h-md">Meine Pläne</h2><a class="small muted" href="#/plan?eigene">Bearbeiten ›</a></div>
       <div class="myplan-row">${myPlans().map(mp => `<button class="myplan-card" data-mp="${mp.id}"><span class="thumbs">${mp.items.map(ex).filter(e => e && e.type !== 'cardio').slice(0, 3).map(e => img(e)).join('')}</span><b>${esc(mp.name)}</b><span class="small muted">${mp.items.length} Übungen</span><span class="mp-go">${ICON.play} Starten</span></button>`).join('')}</div></div>`,
     partner: () => `<div id="partnerSlot">${partnerCardHtml()}</div>`,
@@ -361,6 +362,7 @@ function renderHome() {
   bindBackupCard();
   bindPartnerCard(view); refreshPartner();
   $('#outStart')?.addEventListener('click', () => outdoorSheet());
+  bindFoodPlanHome(view);
   $$('[data-meal-go]').forEach(b => b.onclick = ev => { ev.preventDefault(); mealDay = null; mealTab = 'tag'; mealFocus = b.dataset.mealGo || null; go('essen'); });
   $$('[data-qf]').forEach(b => b.onclick = () => {
     const k = todayKey(); db.setDiaryDay(k, { ...db.diaryDay(k), period: b.dataset.qf || undefined });
@@ -1431,7 +1433,7 @@ function buildShared() {
   const cut = Date.now() - 30 * 86400000;
   const kudos = Object.fromEntries(Object.entries(db.setting('kudos') || {}).filter(([, t]) => new Date(t).getTime() >= cut));
   // Ausgaben werden immer geteilt – sonst stimmt die gemeinsame Bilanz nicht
-  return { v: 1, name: p.name, color: p.color, shareTrainings: shareTr, trainings, cycle, kudos, lists: sharedLists(), exp: myExpenses(), groups: myGroups() };
+  return { v: 1, name: p.name, color: p.color, shareTrainings: shareTr, trainings, cycle, kudos, lists: sharedLists(), exp: myExpenses(), groups: myGroups(), plan: sharedPlan() };
 }
 async function publishNow() {
   if (!isPaired()) return;
@@ -2236,6 +2238,7 @@ function recipeFilterSheet() {
 }
 
 function renderRezepte() {
+  if ((recipeTab || prefs.recipeTab) === 'plan') return renderMealPlan();
   const list = allRecipes();
   const q = recipeQuery.trim().toLowerCase();
   const cats = [...new Set(list.map(mainCat).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'de'));
@@ -2248,6 +2251,7 @@ function renderRezepte() {
     .sort((a, b) => (isMyFav(b) - isMyFav(a)) || (a.title || '').localeCompare(b.title || '', 'de'));
   const af = activeFilters();
   view.innerHTML = `${topBar('Rezepte', `${list.length} ${list.length === 1 ? 'Rezept' : 'Rezepte'}${partner ? ` · gemeinsam mit ${esc(partner)}` : ''}`)}
+    ${recipeSeg('list')}
     ${recipeErr && RECIPE_ERR[recipeErr] && recipeErr !== 'offline' ? `<div class="info-box" style="margin-bottom:12px">${esc(RECIPE_ERR[recipeErr])}</div>` : ''}
     <div class="row" style="gap:8px;margin-bottom:10px">
       <input id="rq" class="input" style="flex:1;min-width:0" type="search" placeholder="Rezept oder Zutat suchen" value="${esc(recipeQuery)}" autocomplete="off">
@@ -2259,7 +2263,7 @@ function renderRezepte() {
     <div class="stack" id="rlist">${shown.map(recipeCardHtml).join('') || (list.length
       ? '<p class="muted small" style="text-align:center;padding:24px 0">Nichts gefunden.</p>'
       : `<div class="empty"><div class="r-empty-ic">${RICON.book}</div><h2 class="h-display h-lg">Eure Rezeptsammlung</h2><p class="muted">Füge Links von Rezeptseiten ein – die App macht daraus ein Rezept im einheitlichen Layout. Eigene PDFs kannst du direkt hochladen.</p><button class="btn btn-lime" id="radd2">${ICON.plus} Erstes Rezept hinzufügen</button></div>`)}</div>`;
-  bindTop();
+  bindTop(); bindRecipeSeg();
   const rq = $('#rq');
   rq.oninput = () => { recipeQuery = rq.value; const pos = rq.selectionStart; renderRezepte(); const n = $('#rq'); n.focus(); n.setSelectionRange(pos, pos); };
   $$('[data-rc]').forEach(b => b.onclick = () => { recipeFilter = b.dataset.rc; renderRezepte(); });
@@ -2269,6 +2273,154 @@ function renderRezepte() {
   $$('[data-rid]').forEach(b => b.onclick = () => recipeSheet(b.dataset.rid));
   $$('[data-rimg]').forEach(async el => { try { const u = await db.recipeFileUrl(el.dataset.rimg); if (u) el.style.backgroundImage = `url("${u}")`; } catch { /* Platzhalter bleibt */ } });
   if (!loadRecipes.at && !recipeLoading) loadRecipes().then(() => { if (route.last === 'rezepte' && !document.activeElement?.matches('#rq')) renderRezepte(); });
+}
+
+// ---------- Essensplan für die Woche (im Reiter Rezepte) ----------
+// Eigene Einträge liegen in den Profil-Einstellungen (mealPlan), die der verbundenen Person
+// kommen aus der Partner-Zusammenfassung (plan). Jeder bearbeitet nur seine eigenen Einträge.
+let recipeTab = null, planWeek = 0;
+const PLAN_SLOTS = [['breakfast', 'Morgens'], ['lunch', 'Mittags'], ['dinner', 'Abends']];
+const slotLabel = s => (PLAN_SLOTS.find(x => x[0] === s) || PLAN_SLOTS[2])[1];
+const myMealPlan = () => db.setting('mealPlan') || [];
+// Alte Einträge (älter als 8 Wochen) fallen beim Speichern weg
+const saveMealPlan = l => { const cut = addDays(todayKey(), -56); db.setSetting('mealPlan', l.filter(x => x.date >= cut)); };
+const sharedPlan = () => { const from = addDays(todayKey(), -7); return myMealPlan().filter(x => x.date >= from).slice(0, 200).map(({ id, date, slot, rid, text }) => ({ id, date, slot, rid, text })); };
+function mealPlanAll() {
+  const theirs = isPaired() ? (partnerState().data?.plan || []) : [];
+  return [...myMealPlan().map(x => ({ ...x, own: true })), ...theirs.map(x => ({ ...x, own: false }))];
+}
+const planTitle = x => (x.rid && allRecipes().find(r => r.id === x.rid)?.title) || x.text || 'Rezept';
+const weekStartOf = k => addDays(k, -((parseKey(k).getDay() + 6) % 7));
+function isoWeekNo(k) {
+  const thu = addDays(weekStartOf(k), 3); // Donnerstag bestimmt das Jahr der Woche
+  const thu1 = addDays(weekStartOf(`${thu.slice(0, 4)}-01-04`), 3);
+  return 1 + Math.round(diffDays(thu1, thu) / 7);
+}
+const recipeSeg = tab => `<div class="seg plan-seg" style="margin-bottom:12px"><button class="${tab === 'list' ? 'on' : ''}" data-rt="list">Sammlung</button><button class="${tab === 'plan' ? 'on' : ''}" data-rt="plan">Wochenplan</button></div>`;
+const bindRecipeSeg = () => $$('[data-rt]').forEach(b => b.onclick = () => { recipeTab = b.dataset.rt; prefs.recipeTab = recipeTab; savePrefs(); renderRezepte(); });
+
+function renderMealPlan() {
+  const t = todayKey(), ws = addDays(weekStartOf(t), planWeek * 7);
+  const days = Array.from({ length: 7 }, (_, i) => addDays(ws, i));
+  const all = mealPlanAll(), paired = isPaired(), P = partnerName();
+  const order = s => PLAN_SLOTS.findIndex(x => x[0] === s);
+  const wTitle = planWeek === 0 ? 'Diese Woche' : planWeek === 1 ? 'Nächste Woche' : planWeek === -1 ? 'Letzte Woche' : `KW ${isoWeekNo(ws)}`;
+  const dShort = k => parseKey(k).toLocaleDateString('de-DE', { day: 'numeric', month: 'numeric' });
+  const count = all.filter(x => x.date >= ws && x.date <= days[6]).length;
+  view.innerHTML = `${topBar('Rezepte', paired ? `Wochenplan · gemeinsam mit ${esc(P)}` : 'Wochenplan')}
+    ${recipeSeg('plan')}
+    <div class="mp-week">
+      <button class="icon-btn" id="mpPrev" aria-label="Woche davor">‹</button>
+      <button class="mp-wtitle" id="mpNow"><b>${wTitle}</b><span class="small muted">${dShort(ws)} – ${dShort(days[6])} · ${count ? `${count} ${count === 1 ? 'Gericht' : 'Gerichte'}` : 'noch leer'}</span></button>
+      <button class="icon-btn" id="mpNext" aria-label="Woche danach">›</button>
+    </div>
+    <div class="stack">${days.map(k => {
+      const items = all.filter(x => x.date === k).sort((a, b) => order(a.slot) - order(b.slot));
+      const wd = parseKey(k).toLocaleDateString('de-DE', { weekday: 'long' });
+      return `<div class="card mp-day ${k === t ? 'today' : ''} ${k < t ? 'past' : ''}">
+        <div class="mp-dhead"><span><b>${wd}</b> <span class="small muted">${dShort(k)}</span>${k === t ? ' <span class="tag">Heute</span>' : ''}</span>
+          <button class="icon-btn mp-add" data-mp-add="${k}" aria-label="Gericht für ${wd} planen">${ICON.plus}</button></div>
+        ${items.length ? items.map(x => `<button class="mp-item" data-mp="${esc(x.id)}" data-own="${x.own ? 1 : ''}">
+            <span class="meal-lbl">${slotLabel(x.slot)}</span><span class="ellipsis">${esc(planTitle(x))}</span>
+            ${x.own ? '' : `<span class="li-check other" title="von ${esc(P)}">${esc(P[0]?.toUpperCase() || '?')}</span>`}
+            ${x.rid ? `<span class="mp-rec" title="Rezept">${RICON.book}</span>` : ''}</button>`).join('') : ''}
+      </div>`;
+    }).join('')}</div>
+    <p class="tiny-hint">Tippe auf ＋, um ein Rezept oder etwas Eigenes (z. B. „Reste“ oder „Essen gehen“) einzuplanen.${paired ? ` ${esc(P)} sieht den Plan und kann eigene Gerichte ergänzen.` : ''}</p>`;
+  bindTop(); bindRecipeSeg();
+  $('#mpPrev').onclick = () => { planWeek--; renderMealPlan(); };
+  $('#mpNext').onclick = () => { planWeek++; renderMealPlan(); };
+  $('#mpNow').onclick = () => { if (planWeek) { planWeek = 0; renderMealPlan(); } };
+  $$('[data-mp-add]').forEach(b => b.onclick = () => planEntrySheet({ date: b.dataset.mpAdd }));
+  $$('[data-mp]').forEach(b => b.onclick = () => {
+    const x = all.find(i => i.id === b.dataset.mp); if (!x) return;
+    if (x.own) planEntrySheet(x);
+    else if (x.rid && allRecipes().some(r => r.id === x.rid)) recipeSheet(x.rid);
+    else toast(`Eingeplant von ${P}`);
+  });
+  if (!loadRecipes.at && !recipeLoading) loadRecipes().then(() => { if (route.last === 'rezepte' && $('#sheet').hidden) renderRezepte(); });
+  const before = JSON.stringify(partnerState().data?.plan || []);
+  refreshPartner().then(() => { if (route.last === 'rezepte' && (recipeTab || prefs.recipeTab) === 'plan' && $('#sheet').hidden && JSON.stringify(partnerState().data?.plan || []) !== before) renderMealPlan(); });
+}
+
+// Home-Karte „Essensplan“: heute und morgen, unabhängig vom Reiter Essen
+function foodPlanHomeCard() {
+  const t = todayKey(), tm = addDays(t, 1), P = partnerName();
+  const all = mealPlanAll(), order = s => PLAN_SLOTS.findIndex(x => x[0] === s);
+  const ofDay = k => all.filter(x => x.date === k).sort((a, b) => order(a.slot) - order(b.slot));
+  const weekEnd = addDays(weekStartOf(t), 6);
+  const later = all.filter(x => x.date > tm && x.date <= weekEnd).length;
+  const nextUp = !later ? all.filter(x => x.date > tm).sort((a, b) => a.date.localeCompare(b.date))[0] : null;
+  const dayBlock = (k, label) => {
+    const items = ofDay(k);
+    return `<div class="fp-day"><div class="fp-dlabel"><b>${label}</b><span class="small muted">${parseKey(k).toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'numeric' })}</span></div>
+      <div class="fp-items">${items.length ? items.map(x => `<button class="fp-item" data-fp="${esc(x.id)}"><span class="meal-lbl">${slotLabel(x.slot)}</span><span class="ellipsis">${esc(planTitle(x))}</span>${x.own ? '' : `<span class="li-check other" title="von ${esc(P)}">${esc(P[0]?.toUpperCase() || '?')}</span>`}${x.rid ? `<span class="mp-rec">${RICON.book}</span>` : ''}</button>`).join('')
+        : `<button class="fp-empty" data-fp-add="${k}">${ICON.plus} noch nichts geplant</button>`}</div></div>`;
+  };
+  return `<div class="section"><div class="section-head"><h2 class="h-display h-md">Essensplan</h2><a class="small muted" href="#/rezepte" id="fpWeek">Woche ›</a></div>
+    <div class="card fp-card">${dayBlock(t, 'Heute')}${dayBlock(tm, 'Morgen')}
+      <div class="fp-foot"><span class="small muted">${later ? `Diese Woche noch ${later} ${later === 1 ? 'weiteres Gericht' : 'weitere Gerichte'}` : nextUp ? `Als Nächstes: ${esc(planTitle(nextUp))} · ${parseKey(nextUp.date).toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'numeric' })}` : 'Sonst ist diese Woche noch nichts geplant'}</span>
+        <button class="small lime link-btn" data-fp-add="${ofDay(t).length && !ofDay(tm).length ? tm : t}">${ICON.plus} Einplanen</button></div>
+    </div></div>`;
+}
+function bindFoodPlanHome(root) {
+  if (!$('.fp-card', root)) return;
+  const P = partnerName();
+  $('#fpWeek', root).onclick = ev => { ev.preventDefault(); recipeTab = 'plan'; prefs.recipeTab = 'plan'; savePrefs(); planWeek = 0; go('rezepte'); };
+  $$('[data-fp-add]', root).forEach(b => b.onclick = () => planEntrySheet({ date: b.dataset.fpAdd }, renderHome));
+  $$('[data-fp]', root).forEach(b => b.onclick = () => {
+    const x = mealPlanAll().find(i => i.id === b.dataset.fp); if (!x) return;
+    const hasRec = x.rid && allRecipes().some(r => r.id === x.rid);
+    if (hasRec) recipeSheet(x.rid);
+    else if (x.own) planEntrySheet(x, renderHome);
+    else toast(`Eingeplant von ${P}`);
+  });
+  // Rezepttitel einmal nachladen (nur einmal pro Start, damit es ohne Netz keine Schleife gibt)
+  if (!loadRecipes.at && !recipeLoading && !bindFoodPlanHome.tried && mealPlanAll().some(x => x.rid)) (bindFoodPlanHome.tried = true) && loadRecipes().then(() => { if (route.last === 'home' && $('#sheet').hidden) renderHome(); });
+}
+
+// Gericht einplanen oder ändern: Rezept aus der Sammlung oder freier Text
+function planEntrySheet(orig, after) {
+  const isNew = !orig.id;
+  let slot = orig.slot || 'dinner', rid = orig.rid || null;
+  const startText = orig.id ? planTitle(orig) : (orig.text || '');
+  const recs = allRecipes().filter(r => r.title).sort((a, b) => (isMyFav(b) - isMyFav(a)) || a.title.localeCompare(b.title, 'de'));
+  openSheet(`<div class="sheet-grip"></div>
+    <div class="row between" style="margin-bottom:12px"><h2 class="h-display h-lg">${isNew ? 'Gericht einplanen' : 'Geplantes Gericht'}</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    <div class="field"><label for="mpText">Was gibt's?</label><input id="mpText" class="input" maxlength="100" value="${esc(startText)}" placeholder="Rezept suchen oder frei eintragen" autocomplete="off"></div>
+    <div class="mp-recs" id="mpRecs"></div>
+    <div class="field" style="margin-top:12px"><label>Mahlzeit</label><div class="chip-row" style="margin:0">${PLAN_SLOTS.map(([k, l]) => `<button type="button" class="chip ${slot === k ? 'on' : ''}" data-slot="${k}">${l}</button>`).join('')}</div></div>
+    <div class="field"><label for="mpDate">Tag</label><input id="mpDate" class="input" type="date" value="${esc(orig.date || todayKey())}"></div>
+    <div class="err" id="mpErr"></div>
+    <button class="btn btn-lime btn-block section" id="mpSave">${isNew ? 'Einplanen' : 'Speichern'}</button>
+    ${!isNew && rid ? '<button class="btn btn-ghost btn-block" id="mpOpen" style="margin-top:8px">Rezept öffnen</button>' : ''}
+    ${!isNew ? '<button class="btn btn-block btn-danger" id="mpDel" style="background:transparent;margin-top:8px">Aus dem Plan entfernen</button>' : ''}`, body => {
+    const inp = $('#mpText', body), box = $('#mpRecs', body);
+    const drawRecs = () => {
+      const q = inp.value.trim().toLowerCase();
+      const hit = rid && recs.find(r => r.id === rid);
+      const list = hit && hit.title === inp.value ? [hit] : recs.filter(r => !q || q.split(/\s+/).every(w => recipeText(r).includes(w))).slice(0, q ? 8 : 6);
+      box.innerHTML = list.length ? `<p class="eyebrow" style="margin:0 0 6px">${q ? 'Passende Rezepte' : 'Aus eurer Sammlung'}</p>${list.map(r => `<button type="button" class="mp-rec-opt ${r.id === rid ? 'on' : ''}" data-pick="${esc(r.id)}"><span class="ellipsis">${esc(r.title)}</span>${r.id === rid ? ICON.check : isMyFav(r) ? '<span class="lime">★</span>' : ''}</button>`).join('')}`
+        : q ? '<p class="small muted" style="margin:0">Kein Rezept gefunden – wird als eigener Eintrag gespeichert.</p>' : '';
+      $$('[data-pick]', box).forEach(b => b.onclick = () => { const r = recs.find(x => x.id === b.dataset.pick); rid = r.id; inp.value = r.title; $('#mpErr', body).textContent = ''; drawRecs(); });
+    };
+    inp.oninput = () => { if (rid && recs.find(r => r.id === rid)?.title !== inp.value) rid = null; $('#mpErr', body).textContent = ''; drawRecs(); };
+    drawRecs();
+    $$('[data-slot]', body).forEach(b => b.onclick = () => { slot = b.dataset.slot; $$('[data-slot]', body).forEach(x => x.classList.toggle('on', x === b)); });
+    const done = msg => { closeSheet(); if (msg) toast(msg); if (after) after(); else if (route.last === 'rezepte') renderRezepte(); };
+    $('#mpSave', body).onclick = () => {
+      const text = inp.value.trim(), date = $('#mpDate', body).value;
+      if (!text) { $('#mpErr', body).textContent = 'Such ein Rezept aus oder schreib, was es gibt.'; return; }
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { $('#mpErr', body).textContent = 'Wähle einen Tag.'; return; }
+      const entry = { id: orig.id || db.uid(), date, slot, text, ...(rid ? { rid } : {}) };
+      saveMealPlan([...myMealPlan().filter(x => x.id !== entry.id), entry]);
+      navigator.vibrate?.(15);
+      const wd = parseKey(date).toLocaleDateString('de-DE', { weekday: 'long' });
+      done(isNew ? `Eingeplant für ${date === todayKey() ? 'heute' : wd} ${slotLabel(slot).toLowerCase()}` : 'Gespeichert');
+    };
+    $('#mpOpen', body)?.addEventListener('click', () => recipeSheet(rid));
+    $('#mpDel', body)?.addEventListener('click', () => { saveMealPlan(myMealPlan().filter(x => x.id !== orig.id)); done('Aus dem Plan entfernt'); });
+  });
 }
 
 function recipeCardHtml(r) {
@@ -2349,6 +2501,7 @@ async function recipeSheet(id) {
       })()}
       ${r.image ? '<div class="r-img" id="rimg"></div>' : ''}
       ${(r.steps || []).length ? `<button class="btn btn-lime btn-block r-cookbtn" id="rcook">${ICON.cook} Kochmodus starten</button>` : ''}
+      <button class="btn btn-ghost btn-block" id="rplan" style="margin-top:8px">${ICON.plus} In den Wochenplan</button>
       ${r.kind === 'pdf' ? `<div class="r-pdfbox">${RICON.pdf}<div><b>PDF-Rezept</b><span class="small muted" style="display:block">${r.by ? `hochgeladen von ${esc(r.by)}` : 'eigene Datei'}${r.createdAt ? ` · ${fmtDate(r.createdAt)}` : ''}</span></div></div>
         <button class="btn btn-lime btn-block" id="rconv" style="margin-top:12px">Als Rezept übernehmen</button><div style="margin-top:12px">${progressHtml('cprog')}</div>
         <p class="tiny-hint" style="margin-top:6px">Liest Zutaten, Schritte und Bild aus dem PDF. Das Original bleibt erhalten.</p>
@@ -2376,6 +2529,7 @@ async function recipeSheet(id) {
     };
     $('#rcook', body)?.addEventListener('click', () => cookMode(r, serv / (base || 1)));
     $('#redit', body).onclick = () => recipeEditor(r);
+    $('#rplan', body).onclick = () => planEntrySheet({ rid: r.id, text: r.title, date: todayKey() }, () => { if (route.last === 'rezepte') renderRezepte(); });
     // Portionsrechner: Mengen proportional umrechnen
     const setServ = n => {
       serv = Math.max(1, Math.min(60, n));
@@ -3109,7 +3263,8 @@ const HOME_BLOCKS = [
   { k: 'quick', label: 'Schnellstart', hint: 'Freies Training, andere Einheit, draußen' },
   { k: 'myplans', label: 'Meine Pläne', hint: 'deine Pläne zum spontanen Starten', feature: () => myPlans().length > 0, off: 'erscheint, sobald du einen eigenen Plan erstellt hast' },
   { k: 'cycle', label: 'Zyklus', feature: () => !!db.setting('diary') },
-  { k: 'meals', label: 'Essen', feature: () => mealsEnabled() },
+  { k: 'meals', label: 'Essen', hint: 'Mahlzeiten-Tagebuch und Beschwerden', feature: () => mealsEnabled() },
+  { k: 'foodplan', label: 'Essensplan', hint: 'was heute und morgen auf den Tisch kommt', feature: () => recipesEnabled(), off: 'erscheint, wenn Rezepte eingeschaltet sind' },
   { k: 'partner', label: 'Partner', feature: () => isPaired(), off: 'erscheint, sobald ihr verbunden seid' },
   { k: 'recovery', label: 'Erholung', hint: 'Körper mit Muskeln' },
   { k: 'week', label: 'Diese Woche', hint: 'Wochentage mit Plan' },
