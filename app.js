@@ -27,6 +27,8 @@ const ICON = {
   clock: '<svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9.5 2.5h5"/></svg>',
   star: '<svg class="ico" viewBox="0 0 24 24"><path d="M12 3.8l2.5 5.2 5.7.8-4.1 4 1 5.6-5.1-2.7-5.1 2.7 1-5.6-4.1-4 5.7-.8z"/></svg>',
   cook: '<svg class="ico" viewBox="0 0 24 24"><path d="M4 11h16v2a7 7 0 0 1-7 7h-2a7 7 0 0 1-7-7zM8 7c0-1.5 1-1.5 1-3M12 7c0-1.5 1-1.5 1-3M16 7c0-1.5 1-1.5 1-3"/></svg>',
+  lock: '<svg class="ico" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>',
+  users: '<svg class="ico" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.8a3.5 3.5 0 0 1 0 6.4M18 14.5a6.5 6.5 0 0 1 3.5 5.5"/></svg>',
 };
 
 let timers = [];
@@ -94,7 +96,7 @@ function closeSheet() {
 }
 
 // ---------- Router ----------
-const routes = { home: renderHome, training: renderTraining, uebungen: renderUebungen, plan: renderPlan, fortschritt: renderFortschritt, tagebuch: renderTagebuch, essen: renderEssen, rezepte: renderRezepte };
+const routes = { home: renderHome, training: renderTraining, uebungen: renderUebungen, plan: renderPlan, fortschritt: renderFortschritt, tagebuch: renderTagebuch, essen: renderEssen, rezepte: renderRezepte, listen: renderListen };
 function route() {
   clearTimers();
   closeSheet();
@@ -102,7 +104,8 @@ function route() {
   if (!db.activeProfile()) { $('#tabbar').hidden = true; return renderWelcome(); }
   let name = (location.hash.replace('#/', '') || 'home').split('?')[0];
   const cycleOn = !!db.setting('diary'), mealsOn = mealsEnabled();
-  if ((name === 'tagebuch' && !cycleOn) || (name === 'essen' && !mealsOn) || (name === 'rezepte' && !recipesEnabled())) { name = 'home'; history.replaceState(null, '', '#/home'); }
+  if ((name === 'tagebuch' && !cycleOn) || (name === 'essen' && !mealsOn) || (name === 'rezepte' && !recipesEnabled()) || (name === 'listen' && !listsEnabled())) { name = 'home'; history.replaceState(null, '', '#/home'); }
+  $('#tabbar a[data-tab="listen"]').hidden = !listsEnabled();
   $('#tabbar a[data-tab="tagebuch"]').hidden = !cycleOn;
   $('#tabbar a[data-tab="essen"]').hidden = !mealsOn;
   $('#tabbar a[data-tab="rezepte"]').hidden = !recipesEnabled();
@@ -208,14 +211,11 @@ function profileSheet() {
       <div class="row"><input id="np" class="input" style="flex:1" placeholder="Name" maxlength="20" autocomplete="off"><button class="btn btn-sm" id="npadd">${ICON.plus}</button></div>
       <div class="err" id="nperr"></div>
     </div>`}
-    <div class="section"><p class="eyebrow">Zusatzfunktionen</p>
-      <div class="stack"><button class="toggle-row" id="tdiary" aria-pressed="${!!db.setting('diary')}"><span><b>Zyklus</b><span class="small muted" style="display:block">Periode, fruchtbare Tage und Zyklus-Beschwerden</span></span><span class="switch ${db.setting('diary') ? 'on' : ''}"></span></button>
-      <button class="toggle-row" id="tmeals" aria-pressed="${mealsEnabled()}"><span><b>Essen</b><span class="small muted" style="display:block">Mahlzeiten und Beschwerden nach dem Essen</span></span><span class="switch ${mealsEnabled() ? 'on' : ''}"></span></button>
-      <button class="toggle-row" id="trecipes" aria-pressed="${recipesEnabled()}"><span><b>Rezepte</b><span class="small muted" style="display:block">Eure Rezeptsammlung – gemeinsam mit der verbundenen Person</span></span><span class="switch ${recipesEnabled() ? 'on' : ''}"></span></button>
-      <div class="toggle-row accent-row"><span><b>Akzentfarbe</b><span class="small muted" style="display:block">Farbe für Knöpfe, Timer und Markierungen</span></span></div>
-      <div class="accent-pick" role="radiogroup" aria-label="Akzentfarbe">${ACCENTS.map(a => `<button role="radio" aria-checked="${accentOf().k === a.k}" aria-label="${a.label}" data-acc="${a.k}" style="background:${a.c}" class="${accentOf().k === a.k ? 'on' : ''}"></button>`).join('')}</div>
-      <button class="toggle-row" id="homeOrderBtn"><span><b>Home anpassen</b><span class="small muted" style="display:block">Bereiche auf dem Startbildschirm sortieren und ausblenden</span></span><span class="muted">›</span></button>
-      <button class="toggle-row" id="tabOrderBtn"><span><b>Leiste unten anordnen</b><span class="small muted" style="display:block">Reihenfolge der Reiter selbst festlegen</span></span><span class="muted">›</span></button></div>
+    <div class="section"><p class="eyebrow">App</p>
+      <div class="stack">
+        <button class="toggle-row" id="featBtn"><span><b>Funktionen</b><span class="small muted" style="display:block">${esc(featureSummary())}</span></span><span class="muted">›</span></button>
+        <button class="toggle-row" id="lookBtn"><span><b>Aussehen & Anordnung</b><span class="small muted" style="display:block">Akzentfarbe, Home anpassen, Reiter anordnen</span></span><span class="muted">›</span></button>
+      </div>
     </div>
     ${cloud ? `<div class="section"><p class="eyebrow">Partner</p><div id="ptSettings">${partnerSettingsHtml()}</div></div>` : ''}
     <div class="section"><p class="eyebrow">Daten</p>
@@ -229,15 +229,8 @@ function profileSheet() {
       try { await db.signOut(); needsLogin = true; closeSheet(); route(); }
       catch (e) { $('#lerr', body).textContent = e.message; }
     });
-    $('#tdiary', body).onclick = () => { const meals = mealsEnabled(); const on = !db.setting('diary'); db.setSetting('diary', on); db.setSetting('meals', meals); closeSheet(); toast(on ? 'Zyklus aktiviert – neuer Reiter unten' : 'Zyklus ausgeblendet (Daten bleiben erhalten)'); route(); };
-    $('#tabOrderBtn', body).onclick = tabOrderSheet;
-    $('#trecipes', body).onclick = () => { const on = !recipesEnabled(); db.setSetting('recipes', on); closeSheet(); toast(on ? 'Rezepte aktiviert – neuer Reiter unten' : 'Rezepte ausgeblendet (Rezepte bleiben erhalten)'); route(); };
-    $('#homeOrderBtn', body).onclick = homeOrderSheet;
-    $$('[data-acc]', body).forEach(b => b.onclick = () => {
-      db.setSetting('accent', b.dataset.acc); applyAccent();
-      $$('[data-acc]', body).forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-checked', x === b); });
-    });
-    $('#tmeals', body).onclick = () => { const on = !mealsEnabled(); db.setSetting('meals', on); closeSheet(); toast(on ? 'Essen aktiviert – neuer Reiter unten' : 'Essen ausgeblendet (Daten bleiben erhalten)'); route(); };
+    $('#featBtn', body).onclick = featuresSheet;
+    $('#lookBtn', body).onclick = lookSheet;
     if (cloud) { bindData(body); bindPartnerSettings(body); refreshPartner(true).then(() => { const el = $('#ptSettings', body); if (el && !$('#sheet').hidden) { el.innerHTML = partnerSettingsHtml(); bindPartnerSettings(body); } }); } else bindProfiles(body);
   });
 }
@@ -1435,7 +1428,7 @@ function buildShared() {
   }
   const cut = Date.now() - 30 * 86400000;
   const kudos = Object.fromEntries(Object.entries(db.setting('kudos') || {}).filter(([, t]) => new Date(t).getTime() >= cut));
-  return { v: 1, name: p.name, color: p.color, shareTrainings: shareTr, trainings, cycle, kudos };
+  return { v: 1, name: p.name, color: p.color, shareTrainings: shareTr, trainings, cycle, kudos, lists: sharedLists() };
 }
 async function publishNow() {
   if (!isPaired()) return;
@@ -2627,8 +2620,206 @@ function recipeEditor(r) {
   });
 }
 
-// ---------- Reihenfolge der Leiste unten (pro Profil, wird mit dem Konto abgeglichen) ----------
-const DEFAULT_TABS = ['home', 'plan', 'tagebuch', 'essen', 'rezepte'];
+// ---------- Listen: Wünsche, Dates & Bucket-List, Filme & Serien ----------
+// Jede Person hat eigene Listen (in den Profil-Einstellungen, wird mit dem Konto abgeglichen).
+// Geteilt wird über die Partner-Zusammenfassung: pro Liste an/aus, einzelne Einträge können privat bleiben.
+// „Besorgt“-Markierungen bei den Wünschen der anderen Person werden nie geteilt.
+const LISTS = [
+  { k: 'wish', label: 'Wünsche', title: 'Wunschliste', add: 'Was wünschst du dir?', done: 'Bekommen', note: 'z. B. Größe M, Farbe Blau, Preis', empty: 'Sammle hier Geschenkideen für dich – mit Link oder Notiz, z. B. Größe oder Farbe.' },
+  { k: 'date', label: 'Dates', title: 'Dates & Bucket-List', add: 'Neue Idee, z. B. Picknick am See', done: 'Erledigt', note: 'z. B. Ort, Kosten, beste Jahreszeit', empty: 'Ideen für gemeinsame Abende und Ausflüge – und Dinge, die ihr einmal im Leben machen wollt.' },
+  { k: 'watch', label: 'Filme & Serien', title: 'Filme & Serien', add: 'Titel hinzufügen', done: 'Gesehen', note: 'z. B. Netflix, empfohlen von …', empty: 'Alles, was ihr noch schauen wollt.' },
+];
+const LIST_KINDS = { date: [['date', 'Date-Idee'], ['bucket', 'Bucket-List']], watch: [['film', 'Film'], ['serie', 'Serie']] };
+const kindLabel = (k, v) => (LIST_KINDS[k] || []).find(x => x[0] === v)?.[1] || '';
+const listsEnabled = () => db.setting('listsOn') !== false;
+const myLists = () => ({ wish: [], date: [], watch: [], ...(db.setting('myLists') || {}) });
+const saveLists = l => db.setSetting('myLists', l);
+const listShareOn = k => (db.setting('listShare') || {})[k] !== false;
+const partnerLists = () => isPaired() ? (partnerState().data?.lists || null) : null;
+const partnerName = () => partnerState().data?.name || 'Partner';
+const giftMarks = () => db.setting('giftMarks') || {};
+const safeUrl = u => /^https?:\/\/[^\s"'<>]+$/i.test(u || '') ? u : '';
+const linkHost = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
+let listTab = null;
+
+function sharedLists() {
+  const ml = myLists(), out = {};
+  for (const l of LISTS) if (listShareOn(l.k)) out[l.k] = ml[l.k].filter(x => !x.priv).slice(0, 150).map(({ id, text, note, link, kind, done }) => ({ id, text, note, link, kind, done: !!done }));
+  return out;
+}
+
+function renderListen() {
+  const tab = LISTS.some(l => l.k === (listTab || prefs.listTab)) ? (listTab || prefs.listTab) : 'wish';
+  const L = LISTS.find(l => l.k === tab);
+  const mine = myLists()[L.k];
+  const paired = isPaired(), pName = partnerName(), shareOn = listShareOn(L.k);
+  const theirs = (partnerLists()?.[L.k] || []).filter(x => !x.done);
+  const marks = giftMarks();
+  const open = mine.filter(x => !x.done), done = mine.filter(x => x.done);
+  const sub = x => [kindLabel(L.k, x.kind), x.note, linkHost(x.link)].filter(Boolean).map(esc).join(' · ');
+  const linkBtn = x => safeUrl(x.link) ? `<a class="icon-btn li-link" href="${esc(x.link)}" target="_blank" rel="noopener" aria-label="Link öffnen">↗</a>` : '';
+  const myRow = x => `<div class="li-row ${x.done ? 'done' : ''}">
+      <button class="li-check ${x.done ? 'on' : ''}" data-ldone="${x.id}" aria-pressed="${!!x.done}" aria-label="${L.done}: ${esc(x.text)}">${ICON.check}</button>
+      <button class="li-main" data-ledit="${x.id}"><b>${esc(x.text)}</b><span class="small muted">${sub(x)}${paired && shareOn && x.priv ? `${sub(x) ? ' · ' : ''}privat` : ''}</span></button>
+      ${linkBtn(x)}</div>`;
+  const theirRow = x => `<div class="li-row">
+      ${L.k === 'wish' ? '' : `<span class="li-check other" title="von ${esc(pName)}">${esc(pName[0]?.toUpperCase() || '?')}</span>`}
+      <div class="li-main"><b>${esc(x.text)}</b><span class="small muted">${sub(x)}</span></div>
+      ${linkBtn(x)}
+      ${L.k === 'wish' ? `<button class="li-gift ${marks[x.id] ? 'on' : ''}" data-gift="${esc(x.id)}" aria-pressed="${!!marks[x.id]}">${marks[x.id] ? '✓ Besorgt' : 'Besorgt?'}</button>` : ''}</div>`;
+  const together = L.k !== 'wish';
+  const randomPool = L.k === 'date' ? [...open, ...theirs] : [];
+
+  view.innerHTML = `
+    ${topBar(L.title, paired ? (shareOn ? `Geteilt mit ${esc(pName)}` : 'Privat – nur für dich') : 'Nur für dich')}
+    <div class="seg plan-seg" style="margin-bottom:12px">${LISTS.map(l => `<button class="${l.k === tab ? 'on' : ''}" data-lt="${l.k}">${l.label}</button>`).join('')}</div>
+    ${paired ? `<button class="list-share" id="lshare">${shareOn ? ICON.users : ICON.lock}<span>${shareOn ? `<b>Geteilt mit ${esc(pName)}</b> · private Einträge ausgenommen` : `<b>Privat</b> · ${esc(pName)} sieht diese Liste nicht`}</span><span class="muted" style="margin-left:auto">›</span></button>` : ''}
+    <form class="list-add" id="ladd"><input class="input" id="lin" placeholder="${esc(L.add)}" maxlength="120" autocomplete="off" enterkeyhint="done"><button class="btn btn-lime" aria-label="Hinzufügen">${ICON.plus}</button></form>
+    ${randomPool.length >= 2 ? '<button class="btn btn-ghost btn-block" id="lrand" style="margin-bottom:14px">🎲 Zufällige Idee</button>' : ''}
+    ${open.length || (together && theirs.length) ? `<div class="card li-card">${open.map(myRow).join('')}${together ? theirs.map(theirRow).join('') : ''}</div>`
+      : `<div class="info-box">${L.empty}</div>`}
+    ${done.length ? `<details class="li-done"><summary>${L.done} (${done.length}) ›</summary><div class="card li-card">${done.map(myRow).join('')}</div></details>` : ''}
+    ${!together && paired && theirs.length ? `<div class="section"><div class="section-head"><h2 class="h-display h-md">Wünsche von ${esc(pName)}</h2></div>
+      <div class="card li-card">${theirs.map(theirRow).join('')}</div>
+      <p class="tiny-hint">Was du als besorgt markierst, sieht ${esc(pName)} nicht.</p></div>` : ''}
+    ${!paired && db.cloudEnabled ? '<p class="tiny-hint section">Verbinde dich in den Einstellungen mit deinem Partner, um Listen zu teilen.</p>' : ''}`;
+  bindTop();
+  $$('[data-lt]').forEach(b => b.onclick = () => { listTab = b.dataset.lt; prefs.listTab = listTab; savePrefs(); renderListen(); });
+  $('#lshare')?.addEventListener('click', listShareSheet);
+  $('#ladd').onsubmit = e => {
+    e.preventDefault();
+    const text = $('#lin').value.trim(); if (!text) return;
+    const all = myLists();
+    all[L.k] = [{ id: db.uid(), text, at: new Date().toISOString(), ...(LIST_KINDS[L.k] ? { kind: LIST_KINDS[L.k][0][0] } : {}) }, ...all[L.k]];
+    saveLists(all); renderListen(); $('#lin').focus();
+    toast('Hinzugefügt – antippen für Notiz oder Link');
+  };
+  $$('[data-ldone]').forEach(b => b.onclick = () => {
+    const all = myLists(); const x = all[L.k].find(i => i.id === b.dataset.ldone); if (!x) return;
+    x.done = !x.done; if (x.done) x.doneAt = new Date().toISOString(); else delete x.doneAt;
+    saveLists(all); navigator.vibrate?.(15); renderListen();
+  });
+  $$('[data-ledit]').forEach(b => b.onclick = () => listItemSheet(L.k, b.dataset.ledit));
+  $$('[data-gift]').forEach(b => b.onclick = () => {
+    const m = { ...giftMarks() }; if (m[b.dataset.gift]) delete m[b.dataset.gift]; else m[b.dataset.gift] = todayKey();
+    db.setSetting('giftMarks', m); renderListen();
+  });
+  $('#lrand')?.addEventListener('click', () => randomIdeaSheet(randomPool));
+  // Neue Einträge der anderen Person nachladen (höchstens einmal pro Minute)
+  const before = JSON.stringify(partnerLists());
+  refreshPartner().then(() => { if (route.last === 'listen' && $('#sheet').hidden && !$('#lin')?.value && JSON.stringify(partnerLists()) !== before) renderListen(); });
+}
+
+function listItemSheet(k, id) {
+  const L = LISTS.find(l => l.k === k);
+  const orig = myLists()[k].find(x => x.id === id); if (!orig) return;
+  let kind = orig.kind;
+  const paired = isPaired(), pName = partnerName();
+  openSheet(`<div class="sheet-grip"></div>
+    <div class="row between" style="margin-bottom:12px"><h2 class="h-display h-lg">${L.label === 'Wünsche' ? 'Wunsch' : 'Eintrag'}</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    <div class="field"><label for="liText">Titel</label><input id="liText" class="input" value="${esc(orig.text)}" maxlength="120" autocomplete="off"></div>
+    ${LIST_KINDS[k] ? `<div class="chip-row" style="margin:-4px 0 14px">${LIST_KINDS[k].map(([v, l]) => `<button type="button" class="chip ${kind === v ? 'on' : ''}" data-kind="${v}">${l}</button>`).join('')}</div>` : ''}
+    <div class="field"><label for="liNote">Notiz</label><textarea id="liNote" class="input" rows="2" maxlength="300" placeholder="${esc(L.note)}">${esc(orig.note || '')}</textarea></div>
+    <div class="field"><label for="liLink">Link</label><input id="liLink" class="input" type="url" inputmode="url" value="${esc(orig.link || '')}" placeholder="https://…" autocomplete="off"></div>
+    ${paired ? (listShareOn(k) ? `<button class="toggle-row" id="liShare" aria-pressed="${!orig.priv}"><span><b>Mit ${esc(pName)} teilen</b><span class="small muted" style="display:block">aus = nur du siehst diesen Eintrag</span></span><span class="switch ${orig.priv ? '' : 'on'}"></span></button>`
+      : `<p class="small muted">Diese Liste ist privat – ${esc(pName)} sieht sie nicht.</p>`) : ''}
+    <div class="err" id="liErr"></div>
+    <button class="btn btn-lime btn-block section" id="liSave">Speichern</button>
+    <button class="btn btn-block btn-danger" id="liDel" style="background:transparent;margin-top:8px">Löschen</button>`, body => {
+    let priv = !!orig.priv;
+    $$('[data-kind]', body).forEach(b => b.onclick = () => { kind = b.dataset.kind; $$('[data-kind]', body).forEach(x => x.classList.toggle('on', x === b)); });
+    $('#liShare', body)?.addEventListener('click', e => { priv = !priv; const t = e.currentTarget; t.setAttribute('aria-pressed', !priv); $('.switch', t).classList.toggle('on', !priv); });
+    $('#liSave', body).onclick = () => {
+      const text = $('#liText', body).value.trim();
+      if (!text) { $('#liErr', body).textContent = 'Gib einen Titel ein.'; return; }
+      let link = $('#liLink', body).value.trim();
+      if (link && !/^https?:\/\//i.test(link)) link = 'https://' + link;
+      if (link && !safeUrl(link)) { $('#liErr', body).textContent = 'Der Link sieht nicht richtig aus.'; return; }
+      const all = myLists(); const x = all[k].find(i => i.id === id); if (!x) return;
+      Object.assign(x, { text, note: $('#liNote', body).value.trim() || undefined, link: link || undefined, ...(kind ? { kind } : {}) });
+      if (priv) x.priv = true; else delete x.priv;
+      saveLists(all); closeSheet(); renderListen();
+    };
+    $('#liDel', body).onclick = () => {
+      if (!confirm(`„${orig.text}“ löschen?`)) return;
+      const all = myLists(); all[k] = all[k].filter(i => i.id !== id); saveLists(all); closeSheet(); renderListen();
+    };
+  });
+}
+
+function listShareSheet() {
+  const pName = partnerName();
+  openSheet(`<div class="sheet-grip"></div>
+    <div class="row between" style="margin-bottom:8px"><h2 class="h-display h-lg">Mit ${esc(pName)} teilen</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    <p class="small muted" style="margin:0 0 14px">Geteilte Listen sieht ${esc(pName)} im Reiter Listen. Einzelne Einträge kannst du beim Bearbeiten trotzdem privat halten.</p>
+    <div class="stack">${LISTS.map(l => `<button class="toggle-row" data-lsh="${l.k}" aria-pressed="${listShareOn(l.k)}"><span><b>${l.title}</b><span class="small muted" style="display:block">${listShareOn(l.k) ? 'geteilt' : 'privat'}</span></span><span class="switch ${listShareOn(l.k) ? 'on' : ''}"></span></button>`).join('')}</div>
+    <p class="tiny-hint">Was du bei den Wünschen von ${esc(pName)} als besorgt markierst, sieht ${esc(pName)} nie.</p>
+    <button class="btn btn-lime btn-block section" data-close>Fertig</button>`, body => {
+    $$('[data-lsh]', body).forEach(b => b.onclick = () => {
+      const s = { ...(db.setting('listShare') || {}) }; s[b.dataset.lsh] = !listShareOn(b.dataset.lsh);
+      db.setSetting('listShare', s); renderListen(); listShareSheet();
+    });
+  });
+}
+
+function randomIdeaSheet(pool) {
+  const x = pool[Math.floor(Math.random() * pool.length)];
+  openSheet(`<div class="sheet-grip"></div>
+    <p class="eyebrow">Wie wär's mit …</p>
+    <h2 class="h-display h-xl" style="margin:6px 0 10px">${esc(x.text)}</h2>
+    ${x.note ? `<p class="muted">${esc(x.note)}</p>` : ''}
+    ${safeUrl(x.link) ? `<a class="small lime" href="${esc(x.link)}" target="_blank" rel="noopener">${esc(linkHost(x.link))} ↗</a>` : ''}
+    <div class="row section" style="gap:10px"><button class="btn btn-ghost" id="rnNext" style="flex:1">🎲 Noch eine</button><button class="btn btn-lime" data-close style="flex:1">Gute Idee</button></div>`, body => {
+    $('#rnNext', body).onclick = () => randomIdeaSheet(pool.length > 1 ? pool.filter(y => y !== x) : pool);
+  });
+}
+
+// ---------- Einstellungen: Unterfenster ----------
+const subHead = title => `<div class="sheet-grip"></div>
+  <div class="row between" style="margin-bottom:14px;gap:10px"><button class="icon-btn" data-back aria-label="Zurück zu den Einstellungen">${ICON.back}</button><h2 class="h-display h-lg" style="margin:0;flex:1">${title}</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>`;
+const bindBack = body => $('[data-back]', body)?.addEventListener('click', profileSheet);
+const FEATURES = [
+  { id: 'fdiary', label: 'Zyklus', hint: 'Periode, fruchtbare Tage und Zyklus-Beschwerden', on: () => !!db.setting('diary') },
+  { id: 'fmeals', label: 'Essen', hint: 'Mahlzeiten, Supplements und Beschwerden nach dem Essen', on: () => mealsEnabled() },
+  { id: 'frecipes', label: 'Rezepte', hint: 'Eure Rezeptsammlung – gemeinsam mit der verbundenen Person', on: () => recipesEnabled() },
+  { id: 'flists', label: 'Listen', hint: 'Wünsche, Dates & Bucket-List, Filme & Serien', on: () => listsEnabled() },
+];
+const featureSummary = () => { const on = FEATURES.filter(f => f.on()).map(f => f.label); return on.length ? `An: ${on.join(', ')}` : 'Zyklus, Essen, Rezepte und Listen einblenden'; };
+
+function featuresSheet() {
+  openSheet(`${subHead('Funktionen')}
+    <p class="small muted" style="margin:0 0 14px">Jede Funktion bekommt einen eigenen Reiter unten. Beim Ausblenden bleiben deine Daten erhalten.</p>
+    <div class="stack">${FEATURES.map(f => `<button class="toggle-row" id="${f.id}" aria-pressed="${f.on()}"><span><b>${f.label}</b><span class="small muted" style="display:block">${f.hint}</span></span><span class="switch ${f.on() ? 'on' : ''}"></span></button>`).join('')}</div>`, body => {
+    bindBack(body);
+    const done = (on, label) => { toast(on ? `${label} aktiviert – neuer Reiter unten` : `${label} ausgeblendet (Daten bleiben erhalten)`); route.after = featuresSheet; route(); };
+    $('#fdiary', body).onclick = () => { const meals = mealsEnabled(); const on = !db.setting('diary'); db.setSetting('diary', on); db.setSetting('meals', meals); done(on, 'Zyklus'); };
+    $('#fmeals', body).onclick = () => { const on = !mealsEnabled(); db.setSetting('meals', on); done(on, 'Essen'); };
+    $('#frecipes', body).onclick = () => { const on = !recipesEnabled(); db.setSetting('recipes', on); done(on, 'Rezepte'); };
+    $('#flists', body).onclick = () => { const on = !listsEnabled(); db.setSetting('listsOn', on); done(on, 'Listen'); };
+  });
+}
+
+function lookSheet() {
+  openSheet(`${subHead('Aussehen & Anordnung')}
+    <p class="eyebrow">Akzentfarbe</p>
+    <p class="small muted" style="margin:0 0 10px">Farbe für Knöpfe, Timer und Markierungen</p>
+    <div class="accent-pick" role="radiogroup" aria-label="Akzentfarbe">${ACCENTS.map(a => `<button role="radio" aria-checked="${accentOf().k === a.k}" aria-label="${a.label}" data-acc="${a.k}" style="background:${a.c}" class="${accentOf().k === a.k ? 'on' : ''}"></button>`).join('')}</div>
+    <div class="stack section">
+      <button class="toggle-row" id="homeOrderBtn"><span><b>Home anpassen</b><span class="small muted" style="display:block">Bereiche auf dem Startbildschirm sortieren und ausblenden</span></span><span class="muted">›</span></button>
+      <button class="toggle-row" id="tabOrderBtn"><span><b>Reiter anordnen</b><span class="small muted" style="display:block">Reihenfolge der Reiter in der Navigation unten</span></span><span class="muted">›</span></button>
+    </div>`, body => {
+    bindBack(body);
+    $$('[data-acc]', body).forEach(b => b.onclick = () => {
+      db.setSetting('accent', b.dataset.acc); applyAccent();
+      $$('[data-acc]', body).forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-checked', x === b); });
+    });
+    $('#homeOrderBtn', body).onclick = homeOrderSheet;
+    $('#tabOrderBtn', body).onclick = tabOrderSheet;
+  });
+}
+
+// ---------- Reihenfolge der Reiter (pro Profil, wird mit dem Konto abgeglichen) ----------
+const DEFAULT_TABS = ['home', 'plan', 'tagebuch', 'essen', 'rezepte', 'listen'];
 function tabOrder() {
   const saved = (db.setting('tabOrder') || []).filter(t => DEFAULT_TABS.includes(t));
   return [...saved, ...DEFAULT_TABS.filter(t => !saved.includes(t))];
@@ -2652,8 +2843,8 @@ function tabOrderSheet() {
       </div>`;
     };
     openSheet(`<div class="sheet-grip"></div>
-      <h2 class="h-display h-lg" style="margin-bottom:6px">Leiste anordnen</h2>
-      <p class="small muted" style="margin:0 0 14px">Oben = ganz links in der Leiste. Änderungen gelten sofort.</p>
+      <div class="row between" style="margin-bottom:6px"><h2 class="h-display h-lg">Reiter anordnen</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+      <p class="small muted" style="margin:0 0 14px">Oben = ganz links in der Navigation unten. Änderungen gelten sofort.</p>
       <div class="stack">${order.map(row).join('')}</div>
       <div class="row section" style="gap:10px"><button class="btn btn-ghost" id="toReset" style="flex:1">Standard</button><button class="btn btn-lime" data-close style="flex:1">Fertig</button></div>`, body => {
       $$('[data-mv]', body).forEach(b => b.onclick = () => {
@@ -2705,7 +2896,7 @@ function homeOrderSheet() {
       </div>`;
     };
     openSheet(`<div class="sheet-grip"></div>
-      <h2 class="h-display h-lg" style="margin-bottom:6px">Home anpassen</h2>
+      <div class="row between" style="margin-bottom:6px"><h2 class="h-display h-lg">Home anpassen</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
       <p class="small muted" style="margin:0 0 14px">Reihenfolge mit ↑ ↓ ändern, Bereiche mit dem Schalter ein- oder ausblenden. Gilt sofort und auf allen deinen Geräten.</p>
       <div class="stack">${order.map(row).join('')}</div>
       <div class="row section" style="gap:10px"><button class="btn btn-ghost" id="hoReset" style="flex:1">Standard</button><button class="btn btn-lime" data-close style="flex:1">Fertig</button></div>`, body => {
