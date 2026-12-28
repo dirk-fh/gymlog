@@ -218,7 +218,7 @@ function profileSheet() {
         <button class="toggle-row" id="lookBtn"><span><b>Aussehen & Anordnung</b><span class="small muted" style="display:block">Akzentfarbe, Home anpassen, Reiter anordnen</span></span><span class="muted">›</span></button>
       </div>
     </div>
-    ${cloud ? `<div class="section"><p class="eyebrow">Partner</p><div id="ptSettings">${partnerSettingsHtml()}</div></div>` : ''}
+    ${cloud ? `<div class="section"><p class="eyebrow">Verbindungen</p><div id="ptSettings">${partnerSettingsHtml()}</div></div>` : ''}
     <div class="section"><p class="eyebrow">Daten</p>
       <div class="row"><button class="btn btn-sm btn-ghost" id="exp">Sicherung herunterladen</button><label class="btn btn-sm btn-ghost">Sicherung laden<input type="file" id="imp" accept="application/json" hidden></label></div>
       <p class="small muted" id="bkInfo" style="margin:10px 0 0">${(() => { const d = daysSince(db.setting('lastBackup')); return d === null ? 'Noch keine Sicherung erstellt' : `Letzte Sicherung: ${d === 0 ? 'heute' : d === 1 ? 'gestern' : `vor ${d} Tagen`}`; })()}</p>
@@ -331,7 +331,7 @@ function renderHome() {
     foodplan: () => recipesEnabled() ? foodPlanHomeCard() : '',
     myplans: () => active || !myPlans().length ? '' : `<div class="section"><div class="section-head"><h2 class="h-display h-md">Meine Pläne</h2><a class="small muted" href="#/plan?eigene">Bearbeiten ›</a></div>
       <div class="myplan-row">${myPlans().map(mp => `<button class="myplan-card" data-mp="${mp.id}"><span class="thumbs">${mp.items.map(ex).filter(e => e && e.type !== 'cardio').slice(0, 3).map(e => img(e)).join('')}</span><b>${esc(mp.name)}</b><span class="small muted">${mp.items.length} Übungen</span><span class="mp-go">${ICON.play} Starten</span></button>`).join('')}</div></div>`,
-    partner: () => `<div id="partnerSlot">${partnerCardHtml()}</div>`,
+    partner: () => `<div id="partnerSlot">${partnerCardsHtml()}</div>`,
     recovery: () => `<div class="section"><div class="section-head"><h2 class="h-display h-md">Erholung</h2></div>${recoveryCard(!sessions.length)}</div>`,
     week: () => `<div class="section">
       <div class="section-head"><h2 class="h-display h-md">Diese Woche</h2><a class="small muted" href="#/plan?woche">Coach ›</a></div>
@@ -1381,24 +1381,49 @@ function outdoorSheet(id = null) {
   });
 }
 
-// ---------- Partner: Paar-Ansicht und Zyklusphase ----------
-// Nur im Cloud-Modus. Geteilt wird eine kleine Zusammenfassung (buildShared), nie das ganze Tagebuch.
-const PARTNER_KEY = 'gymlog.partner';
-let partnerCache = (() => { try { return JSON.parse(localStorage.getItem(PARTNER_KEY)) || {}; } catch { return {}; } })();
+// ---------- Verbindungen: andere Personen, Freigaben pro Person ----------
+// Nur im Cloud-Modus (braucht setup-verbindungen.sql). Für jede verbundene Person wird eine eigene
+// Zusammenfassung veröffentlicht, die nur die Bereiche enthält, die du genau dieser Person freigibst.
+// Rezepte regelt Supabase direkt (Zugriffsregeln nach Freigabe „recipes“ / „edit“).
+const PARTNER_KEY = 'gymlog.conns';
+let connCache = (() => { try { return JSON.parse(localStorage.getItem(PARTNER_KEY)) || {}; } catch { return {}; } })();
 let publishTimer = null, partnerBusy = false;
 const partnerAvailable = () => db.cloudEnabled && !!db.currentUser();
-function partnerState() {
+function connState() {
   const u = db.currentUser()?.id;
-  if (partnerCache.uid !== u) partnerCache = { uid: u };
-  return partnerCache;
+  if (connCache.uid !== u) connCache = { uid: u, list: [] };
+  connCache.list ||= [];
+  return connCache;
 }
-const savePartnerCache = () => localStorage.setItem(PARTNER_KEY, JSON.stringify(partnerCache));
-const isPaired = () => partnerAvailable() && !!partnerState().paired;
+const saveConnCache = () => localStorage.setItem(PARTNER_KEY, JSON.stringify(connCache));
+const conns = () => partnerAvailable() ? connState().list : [];
+const connById = id => conns().find(c => c.id === id);
+const connName = c => c?.data?.name || 'Neue Verbindung';
+const connInitial = c => (connName(c)[0] || '?').toUpperCase();
+const isPaired = () => conns().length > 0;
+// grants: was ich der Person freigebe · granted: was die Person mir freigibt
+const grants = (c, k, sub) => !!(sub ? c?.mine?.[k]?.[sub] : c?.mine?.[k]);
+const granted = (c, k, sub) => !!(sub ? c?.theirs?.[k]?.[sub] : c?.theirs?.[k]);
+const namesOf = list => { const n = list.map(connName); return n.length <= 2 ? n.join(' und ') : `${n.slice(0, -1).join(', ')} und ${n[n.length - 1]}`; };
+const PERMS = [
+  { k: 'training', label: 'Training', hint: 'Trainings der letzten zwei Wochen – Name, Dauer, Übungen, keine Gewichte' },
+  { k: 'cycle', label: 'Zyklusphase', hint: 'Nur Phase, Zyklustag und erwartete Periode – keine Einträge oder Beschwerden', feature: () => !!db.setting('diary') },
+  { k: 'recipes', label: 'Rezepte', hint: 'deine Rezepte ansehen, kochen und einplanen' },
+  { k: 'edit', label: 'Meine Rezepte bearbeiten', hint: 'darf deine Rezepte auch ändern und löschen', parent: 'recipes' },
+  { k: 'plan', label: 'Wochenplan', hint: 'was du zum Essen eingeplant hast' },
+  { k: 'lists', sub: 'wish', label: 'Wunschliste', hint: 'deine Wünsche (was jemand besorgt, siehst du nie)' },
+  { k: 'lists', sub: 'date', label: 'Dates & Ausflüge' },
+  { k: 'lists', sub: 'watch', label: 'Filme & Serien' },
+  { k: 'money', label: 'Ausgaben', hint: 'eigene Bilanz mit dieser Person, wie bei Splitwise' },
+];
+const permOn = (p, perm) => !!(perm.sub ? p?.[perm.k]?.[perm.sub] : p?.[perm.k]);
+const permList = (p) => PERMS.filter(x => !x.parent && permOn(p, x)).map(x => x.label);
 const PARTNER_ERR = {
-  setup: 'Die Partner-Funktion ist in Supabase noch nicht eingerichtet. Führe einmal setup-partner.sql aus.',
-  invalid_code: 'Der Code stimmt nicht oder ist abgelaufen.',
+  setup: 'Verbindungen sind in Supabase noch nicht eingerichtet. Führe einmal setup-verbindungen.sql im SQL Editor aus.',
+  invalid_code: 'Der Code stimmt nicht, ist abgelaufen oder wurde schon benutzt.',
   own_code: 'Das ist dein eigener Code – gib ihn der anderen Person.',
-  already_paired: 'Du bist bereits mit jemandem verbunden.',
+  already_linked: 'Ihr seid bereits verbunden.',
+  too_many: 'Es sind höchstens 30 Verbindungen möglich.',
   offline: 'Keine Verbindung. Prüfe dein Internet.',
 };
 const partnerErr = e => PARTNER_ERR[e?.message] || 'Das hat nicht geklappt. Bitte erneut versuchen.';
@@ -1410,54 +1435,84 @@ const PHASE_TIP = {
   'Lutealphase': 'Vor der Periode oft mehr Müdigkeit, Heißhunger oder Gereiztheit.',
 };
 
-function buildShared() {
+// Zusammenfassung für genau eine Person – nur freigegebene Bereiche
+function buildShared(c) {
   const p = db.activeProfile(); if (!p) return null;
-  const since = Date.now() - 14 * 86400000;
-  const shareTr = db.setting('shareTrainings') !== false;
-  const trainings = !shareTr ? [] : db.sessions().filter(s => s.finished && new Date(s.date).getTime() >= since)
-    .sort((a, b) => new Date(b.date) - new Date(a.date)).slice(0, 10).map(s => ({
-      id: s.id, date: s.date, name: sessionName(s), min: sessionMinutes(s),
-      ex: s.entries.slice(0, 3).map(e => e.exId), names: s.entries.slice(0, 4).map(e => ex(e.exId)?.name).filter(Boolean),
-      ...(s.outdoor ? { outdoor: outdoorSummary(s) } : { n: s.entries.length, sets: s.entries.reduce((a, e) => a + e.sets.filter(isWork).length, 0) }),
-    }));
-  let cycle = null;
-  if (db.setting('diary') && db.setting('shareCycle') === true) {
+  const out = { v: 2, name: p.name, color: p.color, shareTrainings: grants(c, 'training') };
+  if (grants(c, 'training')) {
+    const since = Date.now() - 14 * 86400000;
+    out.trainings = db.sessions().filter(s => s.finished && new Date(s.date).getTime() >= since)
+      .sort((a, b) => new Date(b.date) - new Date(a.date)).slice(0, 10).map(s => ({
+        id: s.id, date: s.date, name: sessionName(s), min: sessionMinutes(s),
+        ex: s.entries.slice(0, 3).map(e => e.exId), names: s.entries.slice(0, 4).map(e => ex(e.exId)?.name).filter(Boolean),
+        ...(s.outdoor ? { outdoor: outdoorSummary(s) } : { n: s.entries.length, sets: s.entries.reduce((a, e) => a + e.sets.filter(isWork).length, 0) }),
+      }));
+    // 👍 nur für Trainings genau dieser Person
+    const theirIds = new Set((c.data?.trainings || []).map(t => t.id)), cut = Date.now() - 30 * 86400000;
+    out.kudos = Object.fromEntries(Object.entries(db.setting('kudos') || {}).filter(([id, t]) => theirIds.has(id) && new Date(t).getTime() >= cut));
+  }
+  if (grants(c, 'cycle') && db.setting('diary')) {
     const diary = db.diary(), info = cycleInfo(diary);
     if (info.hasData) {
       // Phasen für die nächsten 14 Tage, damit die Anzeige auch stimmt, wenn die App ein paar Tage zu bleibt
       const t = todayKey();
       const days = Array.from({ length: 14 }, (_, i) => { const k = addDays(t, i); const st = dayStatus(info, diary, k); return { k, phase: st.phase || null, day: st.cycleDay || null, period: !!st.flow }; });
-      cycle = { asOf: t, nextStart: info.nextStart, days };
+      out.cycle = { asOf: t, nextStart: info.nextStart, days };
     }
   }
-  const cut = Date.now() - 30 * 86400000;
-  const kudos = Object.fromEntries(Object.entries(db.setting('kudos') || {}).filter(([, t]) => new Date(t).getTime() >= cut));
-  // Ausgaben werden immer geteilt – sonst stimmt die gemeinsame Bilanz nicht
-  return { v: 1, name: p.name, color: p.color, shareTrainings: shareTr, trainings, cycle, kudos, lists: sharedLists(), exp: myExpenses(), groups: myGroups(), plan: sharedPlan() };
+  const lists = {};
+  for (const l of LISTS) if (grants(c, 'lists', l.k)) lists[l.k] = myLists()[l.k].filter(x => !x.priv).slice(0, 150).map(({ id, text, note, link, kind, done }) => ({ id, text, note, link, kind, done: !!done }));
+  if (Object.keys(lists).length) out.lists = lists;
+  if (grants(c, 'money')) { out.exp = myExpenses().filter(e => e.with === c.id); out.groups = myGroups().filter(g => g.with === c.id); }
+  if (grants(c, 'plan')) out.plan = sharedPlan();
+  return out;
 }
 async function publishNow() {
-  if (!isPaired()) return;
-  const data = buildShared(); if (data) await db.publishShared(data);
+  for (const c of conns()) { const data = buildShared(c); if (data) await db.publishTo(c.id, data); }
 }
 function schedulePublish() { if (!isPaired()) return; clearTimeout(publishTimer); publishTimer = setTimeout(publishNow, 2500); }
 
 async function refreshPartner(force = false) {
   if (!partnerAvailable() || partnerBusy) return;
-  const ps = partnerState();
-  if (!force && Date.now() - (ps.checkedAt || 0) < 60000) return;
-  partnerBusy = true; ps.checkedAt = Date.now();
-  const before = JSON.stringify([ps.paired, ps.data, ps.setupMissing]);
+  const st = connState();
+  if (!force && Date.now() - (st.checkedAt || 0) < 60000) return;
+  partnerBusy = true; st.checkedAt = Date.now();
+  const before = JSON.stringify([st.list, st.setupMissing]);
+  const recBefore = JSON.stringify(st.list.map(c => [c.id, c.theirs?.recipes]));
   try {
-    const st = await db.pairStatus();
-    ps.paired = !!st?.paired; ps.setupMissing = false;
-    if (ps.paired) { await publishNow(); ps.data = await db.fetchPartner(); } else ps.data = null;
-  } catch (e) { if (e.message === 'setup') ps.setupMissing = true; }
-  partnerBusy = false; savePartnerCache();
-  if (JSON.stringify([ps.paired, ps.data, ps.setupMissing]) !== before) updatePartnerUi();
+    const list = await db.linksList() || [];
+    const data = list.length ? await db.fetchSharedToMe() : {};
+    st.list = list.map(l => ({ id: l.id, since: l.since, mine: l.mine || {}, theirs: l.theirs || {}, data: data[l.id] || null }));
+    st.setupMissing = false;
+    await migrateConns();
+    await publishNow();
+  } catch (e) { if (e.message === 'setup') st.setupMissing = true; }
+  partnerBusy = false; saveConnCache();
+  // Neue oder entzogene Rezept-Freigaben: Sammlung neu laden
+  if (JSON.stringify(st.list.map(c => [c.id, c.theirs?.recipes])) !== recBefore && recipesEnabled()) loadRecipes(true).then(() => { if (route.last === 'rezepte' && $('#sheet').hidden) renderRezepte(); });
+  if (JSON.stringify([st.list, st.setupMissing]) !== before) updatePartnerUi();
+}
+// Einmalig: Einstellungen der bisherigen Partner-Verbindung übernehmen (Training, Zyklus, Listen; Ausgaben zuordnen)
+async function migrateConns() {
+  if (db.setting('connMigrated')) return;
+  const list = connState().list; if (!list.length) return;
+  const old = list.find(c => c.mine?.migrated) || null;
+  if (old) {
+    const ls = db.setting('listShare') || {};
+    const perms = { ...old.mine, training: db.setting('shareTrainings') !== false, cycle: db.setting('shareCycle') === true,
+      lists: Object.fromEntries(LISTS.map(l => [l.k, ls[l.k] !== false])) };
+    delete perms.migrated;
+    try { await db.permSet(old.id, perms); old.mine = perms; } catch { return; }
+    if (myExpenses().some(e => !e.with)) saveExpenses(myExpenses().map(e => e.with ? e : { ...e, with: old.id }));
+    if (myGroups().some(g => !g.with)) db.setSetting('expGroups', myGroups().map(g => g.with ? g : { ...g, with: old.id }));
+  }
+  db.setSetting('connMigrated', true);
 }
 function updatePartnerUi() {
   const slot = $('#partnerSlot');
-  if (slot) { slot.innerHTML = partnerCardHtml(); bindPartnerCard(slot); }
+  if (slot) { slot.innerHTML = partnerCardsHtml(); bindPartnerCard(slot); }
+  const el = $('#ptSettings');
+  if (el && !$('#sheet').hidden) { el.innerHTML = partnerSettingsHtml(); bindPartnerSettings($('#sheet')); }
 }
 
 const relDay = iso => { const k = keyOf(new Date(iso)); const d = diffDays(k, todayKey()); return d === 0 ? 'Heute' : d === 1 ? 'Gestern' : d < 7 ? WEEKDAYS_LONG[todayIdx(new Date(iso))] : fmtDate(iso); };
@@ -1476,19 +1531,21 @@ function partnerTrainingRow(t, kudos) {
     <div class="pt-txt"><b>${esc(t.name)}</b><span class="small muted" style="display:block">${relDay(t.date)}${details ? ` · ${esc(details)}` : ''}</span>${!t.outdoor && t.names?.length ? `<span class="small muted ellipsis" style="display:block">${esc(t.names.join(', '))}</span>` : ''}</div>
     <button class="kudo ${kudos[t.id] ? 'on' : ''}" data-kudo="${esc(t.id)}" aria-label="Daumen hoch" aria-pressed="${!!kudos[t.id]}">👍</button></div>`;
 }
-function partnerCardHtml() {
-  if (!isPaired()) return '';
-  const d = partnerState().data;
-  const name = d?.name || 'Partner';
+// Home: eine Karte pro Person, die Training oder Zyklus mit dir teilt
+function partnerCardsHtml() { return conns().map(partnerCardHtml).join(''); }
+function partnerCardHtml(c) {
+  const d = c.data;
+  const name = connName(c);
+  if (d && !d.trainings && !d.cycle && !d.kudos) return '';
   const kudos = db.setting('kudos') || {};
   const tr = d?.trainings || [];
-  // 👍 der anderen Person für meine Trainings der letzten 7 Tage
+  // 👍 dieser Person für meine Trainings der letzten 7 Tage
   const mine = db.sessions().filter(s => d?.kudos?.[s.id] && Date.now() - new Date(s.date) < 7 * 86400000).sort((a, b) => new Date(b.date) - new Date(a.date));
-  return `<div class="section"><div class="section-head"><h2 class="h-display h-md">${esc(name)}</h2>${tr.length > 3 ? '<button class="small muted" id="ptAll">Alle ›</button>' : ''}</div>
+  return `<div class="section"><div class="section-head"><h2 class="h-display h-md">${esc(name)}</h2>${tr.length > 3 ? `<button class="small muted" data-pt-all="${esc(c.id)}">Alle ›</button>` : ''}</div>
     <div class="card partner-card">
-      ${!d ? '<p class="small muted" style="margin:0">Verbunden. Sobald die andere Person die App öffnet, erscheinen hier ihre Trainings.</p>' : ''}
+      ${!d ? '<p class="small muted" style="margin:0">Verbunden. Sobald die andere Person die App öffnet, erscheint hier, was sie mit dir teilt.</p>' : ''}
       ${d ? partnerCycleHtml(d.cycle) : ''}
-      ${d ? (tr.length ? tr.slice(0, 3).map(t => partnerTrainingRow(t, kudos)).join('') : `<p class="small muted" style="margin:0">${d.shareTrainings === false ? 'Teilt gerade keine Trainings.' : 'Kein Training in den letzten zwei Wochen.'}</p>`) : ''}
+      ${d && d.trainings ? (tr.length ? tr.slice(0, 3).map(t => partnerTrainingRow(t, kudos)).join('') : '<p class="small muted" style="margin:0">Kein Training in den letzten zwei Wochen.</p>') : ''}
       ${mine.length ? `<p class="small pt-got">👍 von ${esc(name)} für ${mine.length === 1 ? `dein Training (${relDay(mine[0].date)})` : `${mine.length} deiner Trainings`}</p>` : ''}
     </div></div>`;
 }
@@ -1501,48 +1558,78 @@ function toggleKudo(id, btn) {
 }
 function bindPartnerCard(root = document) {
   $$('[data-kudo]', root).forEach(b => b.onclick = () => toggleKudo(b.dataset.kudo, b));
-  $('#ptAll', root)?.addEventListener('click', partnerListSheet);
+  $$('[data-pt-all]', root).forEach(b => b.onclick = () => partnerListSheet(b.dataset.ptAll));
 }
-function partnerListSheet() {
-  const d = partnerState().data; const kudos = db.setting('kudos') || {};
+function partnerListSheet(id) {
+  const c = connById(id); const d = c?.data; const kudos = db.setting('kudos') || {};
   openSheet(`<div class="sheet-grip"></div>
-    <div class="row between" style="margin-bottom:10px"><h2 class="h-display h-lg" style="margin:0">${esc(d?.name || 'Partner')}</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    <div class="row between" style="margin-bottom:10px"><h2 class="h-display h-lg" style="margin:0">${esc(connName(c))}</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
     <p class="small muted" style="margin:0 0 8px">Trainings der letzten zwei Wochen</p>
     <div class="partner-card">${(d?.trainings || []).map(t => partnerTrainingRow(t, kudos)).join('')}</div>`, body => bindPartnerCard(body));
 }
 
+// Einstellungen: Liste der Verbindungen
 function partnerSettingsHtml() {
-  const ps = partnerState();
-  if (ps.setupMissing) return `<p class="small muted" style="margin:0 0 10px">${PARTNER_ERR.setup}</p><button class="btn btn-sm btn-ghost" id="ptConnect">Erneut prüfen</button>`;
-  if (!ps.paired) return `<button class="toggle-row" id="ptConnect"><span><b>Mit Partner verbinden</b><span class="small muted" style="display:block">Trainings gegenseitig sehen und 👍 geben – auf Wunsch auch die Zyklusphase</span></span><span class="muted">›</span></button>`;
-  const name = ps.data?.name;
-  const tr = db.setting('shareTrainings') !== false, cy = db.setting('shareCycle') === true;
-  return `<p class="small" style="margin:0 0 8px">Verbunden${name ? ` mit <b>${esc(name)}</b>` : ''}</p>
-    <button class="toggle-row" id="ptShareTr" aria-pressed="${tr}"><span><b>Meine Trainings teilen</b><span class="small muted" style="display:block">Name, Dauer und Übungen der letzten zwei Wochen – keine Gewichte</span></span><span class="switch ${tr ? 'on' : ''}"></span></button>
-    ${db.setting('diary') ? `<button class="toggle-row" id="ptShareCy" aria-pressed="${cy}"><span><b>Zyklusphase teilen</b><span class="small muted" style="display:block">Nur Phase, Zyklustag und wann die nächste Periode erwartet wird – keine Einträge oder Beschwerden</span></span><span class="switch ${cy ? 'on' : ''}"></span></button>` : ''}
-    <button class="btn btn-sm btn-ghost" id="ptUnpair" style="margin-top:10px">Verbindung trennen</button>`;
+  const st = connState();
+  if (st.setupMissing) return `<p class="small muted" style="margin:0 0 10px">${PARTNER_ERR.setup}</p><button class="btn btn-sm btn-ghost" id="ptRetry">Erneut prüfen</button>`;
+  const list = conns();
+  return `<div class="stack">
+    ${list.map(c => { const sh = permList(c.mine); return `<button class="toggle-row" data-conn="${esc(c.id)}"><span class="conn-row"><span class="avatar conn-av" style="background:${esc(c.data?.color || 'var(--card-2)')}">${esc(connInitial(c))}</span><span><b>${esc(connName(c))}</b><span class="small muted" style="display:block">${sh.length ? `Du teilst: ${esc(sh.join(', '))}` : 'Du teilst nichts'}</span></span></span><span class="muted">›</span></button>`; }).join('')}
+    <button class="toggle-row" id="ptConnect"><span><b>${list.length ? 'Weitere Person verbinden' : 'Mit jemandem verbinden'}</b><span class="small muted" style="display:block">Per Code. Du entscheidest pro Person, was sie sieht.</span></span><span class="muted">${ICON.plus}</span></button>
+  </div>`;
 }
 function bindPartnerSettings(body) {
-  const rerender = () => { const el = $('#ptSettings', body); if (el) { el.innerHTML = partnerSettingsHtml(); bindPartnerSettings(body); } };
-  $('#ptConnect', body)?.addEventListener('click', () => { partnerState().setupMissing ? refreshPartner(true).then(rerender) : pairSheet(); });
-  const toggle = (id, key, def) => $(id, body)?.addEventListener('click', () => {
-    const cur = def ? db.setting(key) !== false : db.setting(key) === true;
-    db.setSetting(key, !cur); rerender(); publishNow();
-    if (key === 'shareCycle') toast(!cur ? 'Zyklusphase wird geteilt' : 'Zyklusphase wird nicht mehr geteilt');
-  });
-  toggle('#ptShareTr', 'shareTrainings', true);
-  toggle('#ptShareCy', 'shareCycle', false);
-  $('#ptUnpair', body)?.addEventListener('click', async () => {
-    if (!confirm('Verbindung trennen? Ihr seht danach gegenseitig nichts mehr. Eure eigenen Daten bleiben erhalten.')) return;
-    try { await db.unpair(); const ps = partnerState(); ps.paired = false; ps.data = null; savePartnerCache(); db.forgetShared(); rerender(); toast('Verbindung getrennt'); }
-    catch (e) { toast(partnerErr(e)); }
+  $('#ptRetry', body)?.addEventListener('click', () => refreshPartner(true));
+  $('#ptConnect', body)?.addEventListener('click', pairSheet);
+  $$('[data-conn]', body).forEach(b => b.onclick = () => connSheet(b.dataset.conn));
+}
+
+// Eine Verbindung: was ich teile (umschaltbar) und was die Person mit mir teilt
+function connSheet(id) {
+  const c = connById(id); if (!c) return profileSheet();
+  const name = connName(c);
+  const rows = PERMS.filter(p => (!p.feature || p.feature()) && (!p.parent || permOn(c.mine, { k: p.parent })));
+  const theirs = permList(c.theirs);
+  openSheet(`${subHead(esc(name))}
+    <p class="eyebrow">Das sieht ${esc(name)} von dir</p>
+    <div class="stack">${rows.map((p, i) => { const on = permOn(c.mine, p); return `<button class="toggle-row ${p.parent ? 'conn-sub' : ''}" data-perm="${i}" aria-pressed="${on}"><span><b>${p.label}</b>${p.hint ? `<span class="small muted" style="display:block">${p.hint}</span>` : ''}</span><span class="switch ${on ? 'on' : ''}"></span></button>`; }).join('')}</div>
+    <p class="tiny-hint">Änderungen gelten sofort. Abgeschaltetes verschwindet bei ${esc(name)} beim nächsten Öffnen der App.</p>
+    <p class="eyebrow section">Das teilt ${esc(name)} mit dir</p>
+    <p class="small ${theirs.length ? '' : 'muted'}" style="margin:0">${theirs.length ? esc(theirs.join(', ')) + (granted(c, 'edit') ? ' · du darfst die Rezepte auch bearbeiten' : '') : c.data ? 'Noch nichts.' : `Noch nichts – ${esc(name === 'Neue Verbindung' ? 'die Person' : name)} hat die App seit dem Verbinden noch nicht geöffnet.`}</p>
+    <button class="btn btn-block btn-danger section" id="cnUnlink" style="background:transparent">Verbindung trennen</button>`, body => {
+    bindBack(body);
+    $$('[data-perm]', body).forEach(b => b.onclick = async () => {
+      const p = rows[+b.dataset.perm]; const on = !permOn(c.mine, p);
+      const next = JSON.parse(JSON.stringify(c.mine || {})); delete next.migrated;
+      if (p.sub) next[p.k] = { ...(next[p.k] || {}), [p.sub]: on }; else next[p.k] = on;
+      if (p.k === 'recipes' && !on) next.edit = false;
+      b.disabled = true;
+      try { await db.permSet(c.id, next); c.mine = next; saveConnCache(); publishNow(); connSheet(id); }
+      catch (e) { b.disabled = false; toast(partnerErr(e)); }
+    });
+    $('#cnUnlink', body).onclick = async () => {
+      if (!confirm(`Verbindung mit ${name} trennen? Ihr seht danach gegenseitig nichts mehr. Eure eigenen Daten bleiben erhalten.`)) return;
+      try {
+        await db.unlink(c.id); db.forgetSentTo(c.id);
+        connState().list = connState().list.filter(x => x.id !== c.id); saveConnCache();
+        toast('Verbindung getrennt'); profileSheet(); if (route.last) route();
+      } catch (e) { toast(partnerErr(e)); }
+    };
   });
 }
+
 function pairSheet() {
   const fmtCode = c => c ? `${c.slice(0, 4)} ${c.slice(4)}` : '';
+  const before = new Set(conns().map(c => c.id));
+  const afterLink = async () => {
+    await refreshPartner(true);
+    const fresh = conns().find(c => !before.has(c.id));
+    if (fresh) { toast('Verbunden – wähle, was du teilen möchtest'); connSheet(fresh.id); route(); return true; }
+    return false;
+  };
   openSheet(`<div class="sheet-grip"></div>
-    <div class="row between" style="margin-bottom:8px"><h2 class="h-display h-lg" style="margin:0">Mit Partner verbinden</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
-    <p class="small muted" style="margin:0 0 14px">Eine Person erstellt einen Code, die andere gibt ihn in ihrer App ein. Danach entscheidet jede selbst, was sie teilt.</p>
+    <div class="row between" style="margin-bottom:8px"><h2 class="h-display h-lg" style="margin:0">Person verbinden</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    <p class="small muted" style="margin:0 0 14px">Eine Person erstellt einen Code, die andere gibt ihn in ihrer App ein. Ein Code gilt einmal und 24 Stunden. Neue Verbindungen sehen anfangs nur das Training – alles Weitere gibst du danach pro Person frei.</p>
     <div class="card"><p class="eyebrow">Code erstellen</p><div id="pcBox"><button class="btn btn-lime btn-block" id="pcMake">Code erstellen</button></div></div>
     <p class="small muted" style="text-align:center;margin:12px 0">oder</p>
     <div class="card"><p class="eyebrow">Code eingeben</p>
@@ -1551,26 +1638,26 @@ function pairSheet() {
     <p class="small" id="pcErr" style="color:var(--hot);min-height:1.2em;margin:10px 0 0"></p>`, body => {
     const err = t => $('#pcErr', body).textContent = t || '';
     const showCode = (c, exp) => {
-      $('#pcBox', body).innerHTML = `<div class="pair-code">${fmtCode(c)}</div><p class="small muted" style="margin:4px 0 10px;text-align:center">gilt bis ${new Date(exp || Date.now() + 864e5).toLocaleString('de-DE', { weekday: 'short', hour: '2-digit', minute: '2-digit' })} Uhr</p>
+      $('#pcBox', body).innerHTML = `<div class="pair-code">${fmtCode(c)}</div><p class="small muted" style="margin:4px 0 10px;text-align:center">gilt einmal, bis ${new Date(exp || Date.now() + 864e5).toLocaleString('de-DE', { weekday: 'short', hour: '2-digit', minute: '2-digit' })} Uhr</p>
         <div class="row" style="gap:8px"><button class="btn btn-sm btn-ghost" id="pcShare" style="flex:1">Code senden</button><button class="btn btn-sm btn-ghost" id="pcDone" style="flex:1">Ist verbunden</button></div>`;
       $('#pcShare', body).onclick = async () => {
-        const text = `Verbinde dich mit mir in Obelix: Profil → Mit Partner verbinden → Code ${fmtCode(c)}`;
+        const text = `Verbinde dich mit mir in Obelix: Einstellungen → Verbindungen → Mit jemandem verbinden → Code ${fmtCode(c)}`;
         try { if (navigator.share) await navigator.share({ text }); else { await navigator.clipboard.writeText(text); toast('Text kopiert'); } } catch {}
       };
-      $('#pcDone', body).onclick = async () => { await refreshPartner(true); if (isPaired()) { closeSheet(); toast('Verbunden'); route(); } else err('Noch nicht verbunden – die andere Person muss den Code eingeben.'); };
+      $('#pcDone', body).onclick = async () => { if (!(await afterLink())) err('Noch nicht verbunden – die andere Person muss den Code eingeben.'); };
     };
-    db.pairStatus().then(st => { if (st?.paired) { closeSheet(); refreshPartner(true); } else if (st?.code) showCode(st.code, st.expires); })
+    db.inviteStatus().then(st => { if (st?.code) showCode(st.code, st.expires); })
       .catch(e => { if (e.message === 'setup') err(PARTNER_ERR.setup); });
     $('#pcMake', body).onclick = async e => {
       const btn = e.currentTarget; btn.disabled = true; err();
-      try { showCode(await db.pairCreate()); } catch (x) { err(partnerErr(x)); btn.disabled = false; }
+      try { showCode(await db.inviteCreate()); } catch (x) { err(partnerErr(x)); btn.disabled = false; }
     };
     $('#pcIn', body).oninput = e => { err(); const v = e.target.value.toUpperCase().replace(/[^0-9A-Z]/g, '').slice(0, 8); e.target.value = v.length > 4 ? `${v.slice(0, 4)} ${v.slice(4)}` : v; };
     $('#pcJoin', body).onclick = async e => {
       const code = $('#pcIn', body).value.replace(/\s/g, '');
       if (code.length !== 8) { err('Der Code hat 8 Zeichen.'); return; }
       const btn = e.currentTarget; btn.disabled = true; err();
-      try { await db.pairJoin(code); await refreshPartner(true); closeSheet(); toast('Verbunden'); route(); }
+      try { await db.inviteJoin(code); if (!(await afterLink())) { closeSheet(); toast('Verbunden'); } }
       catch (x) { err(partnerErr(x)); btn.disabled = false; }
     };
   });
@@ -1662,7 +1749,7 @@ function renderTrainings(sessions, seg) {
           const sets = s.entries.reduce((a, e) => a + e.sets.filter(isWork).length, 0);
           return `<button class="session-card" data-sid="${s.id}">
             <span class="cal"><span>${WEEKDAYS[todayIdx(d)]}</span><b>${d.getDate()}</b></span>
-            <span><span class="sn">${esc(sessionName(s))}</span><span class="small muted">${s.outdoor ? outdoorSummary(s) : `${mins ? `${mins} min · ` : ''}${s.entries.length} Übungen · ${sets} Sätze`}${partnerState().data?.kudos?.[s.id] && isPaired() ? `<span class="kudo-badge">👍 ${esc(partnerState().data.name || '')}</span>` : ''}</span></span>
+            <span><span class="sn">${esc(sessionName(s))}</span><span class="small muted">${s.outdoor ? outdoorSummary(s) : `${mins ? `${mins} min · ` : ''}${s.entries.length} Übungen · ${sets} Sätze`}${(() => { const by = conns().filter(c => c.data?.kudos?.[s.id]); return by.length ? `<span class="kudo-badge">👍 ${esc(by.map(connName).join(', '))}</span>` : ''; })()}</span></span>
             <span class="thumbs">${s.entries.slice(0, 3).map(e => img(ex(e.exId))).join('')}</span>
           </button>`;
         }).join('')}</div>
@@ -2191,8 +2278,14 @@ const mainCat = r => (r.category || '').split('·')[0].trim();
 // Filter: Zeit, Ernährung, glutenfrei/laktosefrei, „ohne …“
 const recipeF = { time: 0, diet: '', gf: false, lf: false, avoid: [] };
 const TIMES = [20, 30, 45, 60];
-const isMyFav = r => favList(r).includes(myId());
-const isPartnerFav = r => favList(r).some(id => id !== myId());
+// Favoriten: bei bearbeitbaren Rezepten im Rezept (favBy), bei nur lesbaren Rezepten anderer in den eigenen Einstellungen
+const favOthers = () => db.setting('favOthers') || [];
+const isMyFav = r => favList(r).includes(myId()) || favOthers().includes(r.id);
+const favPeople = r => conns().filter(c => favList(r).includes(c.id));
+const isPartnerFav = r => favPeople(r).length > 0;
+const recipePeople = () => conns().filter(c => granted(c, 'recipes') || grants(c, 'recipes'));
+// Ändern darf, wem das Rezept gehört – oder wem die Besitzerin „Rezepte bearbeiten“ freigegeben hat
+const canEditRecipe = r => !db.cloudEnabled || !r.owner || r.owner === myId() || (granted(connById(r.owner), 'recipes') && granted(connById(r.owner), 'edit'));
 const dietOk = (r, want) => { const d = recipeDiet(r); return want === 'vegetarisch' ? d === 'vegan' || d === 'vegetarisch' : d === want; };
 function recipePass(r) {
   if (r.kind === 'pdf' && (recipeF.time || recipeF.diet || recipeF.avoid.length)) return false;
@@ -2242,8 +2335,9 @@ function renderRezepte() {
   const list = allRecipes();
   const q = recipeQuery.trim().toLowerCase();
   const cats = [...new Set(list.map(mainCat).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'de'));
-  const partner = isPaired() ? partnerState().data?.name : null;
+  const rp = recipePeople(), partner = rp.length ? namesOf(rp) : null;
   const hasPartnerFav = list.some(isPartnerFav);
+  const favBy = conns().filter(c => list.some(r => favList(r).includes(c.id)));
   if (!['alle', 'fav', 'pfav'].includes(recipeFilter) && !cats.includes(recipeFilter)) recipeFilter = 'alle';
   if (recipeFilter === 'pfav' && !hasPartnerFav) recipeFilter = 'alle';
   const catOk = r => recipeFilter === 'alle' || (recipeFilter === 'fav' ? isMyFav(r) : recipeFilter === 'pfav' ? isPartnerFav(r) : mainCat(r) === recipeFilter);
@@ -2259,7 +2353,7 @@ function renderRezepte() {
       ${list.length ? `<button class="btn btn-ghost r-filterbtn ${af.length ? 'on' : ''}" id="rfilter" aria-label="Filter">${RICON.filter}${af.length ? `<span class="r-fcount">${af.length}</span>` : ''}</button>` : ''}
       <button class="btn btn-lime" id="radd" style="height:48px;padding:0 16px">${ICON.plus} Neu</button>
     </div>
-    ${list.length ? `<div class="chip-row" id="rcats">${[['alle', 'Alle'], ['fav', partner ? '★ Meine' : '★ Favoriten'], ...(hasPartnerFav && partner ? [['pfav', `★ Go-To von ${partner}`]] : []), ...cats.map(c => [c, c])].map(([k, l]) => `<button class="chip ${recipeFilter === k ? 'on' : ''}" data-rc="${esc(k)}">${esc(l)}</button>`).join('')}</div>` : ''}
+    ${list.length ? `<div class="chip-row" id="rcats">${[['alle', 'Alle'], ['fav', partner ? '★ Meine' : '★ Favoriten'], ...(hasPartnerFav ? [['pfav', `★ Go-To von ${favBy.length === 1 ? connName(favBy[0]) : 'anderen'}`]] : []), ...cats.map(c => [c, c])].map(([k, l]) => `<button class="chip ${recipeFilter === k ? 'on' : ''}" data-rc="${esc(k)}">${esc(l)}</button>`).join('')}</div>` : ''}
     ${af.length ? `<div class="chip-row wrap r-active">${af.map(([k, l]) => `<button class="chip on" data-rf="${esc(k)}" aria-label="Filter ${esc(l)} entfernen">${esc(l)} ✕</button>`).join('')}</div>` : ''}
     <div class="stack" id="rlist">${shown.map(recipeCardHtml).join('') || (list.length
       ? '<p class="muted small" style="text-align:center;padding:24px 0">Nichts gefunden.</p>'
@@ -2283,7 +2377,7 @@ function renderRezepte() {
 const REGROUP_V = 2;
 let regroupRun = null;
 const flatItems = r => (r.groups || []).flatMap(g => g.items || []);
-const regroupTodo = () => allRecipes().filter(r => r.kind !== 'pdf' && r.source?.url && r.grpChecked !== REGROUP_V && !(r.groups || []).some(g => g.name) && flatItems(r).length >= 3);
+const regroupTodo = () => allRecipes().filter(r => canEditRecipe(r) && r.kind !== 'pdf' && r.source?.url && r.grpChecked !== REGROUP_V && !(r.groups || []).some(g => g.name) && flatItems(r).length >= 3);
 // Ein Rezept mit seiner Originalseite abgleichen → { status, n?, detail? }
 // status: grouped | none | nogroups (Seite hat keine Bestandteile) | old_fn | fatal | error
 async function regroupOne(raw, { usePage = false } = {}) {
@@ -2363,8 +2457,8 @@ const myMealPlan = () => db.setting('mealPlan') || [];
 const saveMealPlan = l => { const cut = addDays(todayKey(), -56); db.setSetting('mealPlan', l.filter(x => x.date >= cut)); };
 const sharedPlan = () => { const from = addDays(todayKey(), -7); return myMealPlan().filter(x => x.date >= from).slice(0, 200).map(({ id, date, slot, rid, text }) => ({ id, date, slot, rid, text })); };
 function mealPlanAll() {
-  const theirs = isPaired() ? (partnerState().data?.plan || []) : [];
-  return [...myMealPlan().map(x => ({ ...x, own: true })), ...theirs.map(x => ({ ...x, own: false }))];
+  const theirs = conns().filter(c => granted(c, 'plan')).flatMap(c => (c.data?.plan || []).map(x => ({ ...x, own: false, by: connName(c), byId: c.id })));
+  return [...myMealPlan().map(x => ({ ...x, own: true })), ...theirs];
 }
 const planTitle = x => (x.rid && allRecipes().find(r => r.id === x.rid)?.title) || x.text || 'Rezept';
 const weekStartOf = k => addDays(k, -((parseKey(k).getDay() + 6) % 7));
@@ -2379,7 +2473,7 @@ const bindRecipeSeg = () => $$('[data-rt]').forEach(b => b.onclick = () => { rec
 function renderMealPlan() {
   const t = todayKey(), ws = addDays(weekStartOf(t), planWeek * 7);
   const days = Array.from({ length: 7 }, (_, i) => addDays(ws, i));
-  const all = mealPlanAll(), paired = isPaired(), P = partnerName();
+  const all = mealPlanAll(), planPeople = conns().filter(c => granted(c, 'plan') || grants(c, 'plan')), paired = planPeople.length > 0, P = namesOf(planPeople);
   const order = s => PLAN_SLOTS.findIndex(x => x[0] === s);
   const wTitle = planWeek === 0 ? 'Diese Woche' : planWeek === 1 ? 'Nächste Woche' : planWeek === -1 ? 'Letzte Woche' : `KW ${isoWeekNo(ws)}`;
   const dShort = k => parseKey(k).toLocaleDateString('de-DE', { day: 'numeric', month: 'numeric' });
@@ -2399,11 +2493,11 @@ function renderMealPlan() {
           <button class="icon-btn mp-add" data-mp-add="${k}" aria-label="Gericht für ${wd} planen">${ICON.plus}</button></div>
         ${items.length ? items.map(x => `<button class="mp-item" data-mp="${esc(x.id)}" data-own="${x.own ? 1 : ''}">
             <span class="meal-lbl">${slotLabel(x.slot)}</span><span class="ellipsis">${esc(planTitle(x))}</span>
-            ${x.own ? '' : `<span class="li-check other" title="von ${esc(P)}">${esc(P[0]?.toUpperCase() || '?')}</span>`}
+            ${x.own ? '' : `<span class="li-check other" title="von ${esc(x.by)}">${esc(x.by[0]?.toUpperCase() || '?')}</span>`}
             ${x.rid ? `<span class="mp-rec" title="Rezept">${RICON.book}</span>` : ''}</button>`).join('') : ''}
       </div>`;
     }).join('')}</div>
-    <p class="tiny-hint">Tippe auf ＋, um ein Rezept oder etwas Eigenes (z. B. „Reste“ oder „Essen gehen“) einzuplanen.${paired ? ` ${esc(P)} sieht den Plan und kann eigene Gerichte ergänzen.` : ''}</p>`;
+    <p class="tiny-hint">Tippe auf ＋, um ein Rezept oder etwas Eigenes (z. B. „Reste“ oder „Essen gehen“) einzuplanen.${planPeople.some(c => grants(c, 'plan')) ? ` ${esc(namesOf(planPeople.filter(c => grants(c, 'plan'))))} sieht deinen Plan.` : ''}${planPeople.some(c => granted(c, 'plan')) ? ' Gerichte anderer sind mit ihrem Anfangsbuchstaben markiert.' : ''}</p>`;
   bindTop(); bindRecipeSeg();
   $('#mpPrev').onclick = () => { planWeek--; renderMealPlan(); };
   $('#mpNext').onclick = () => { planWeek++; renderMealPlan(); };
@@ -2413,16 +2507,16 @@ function renderMealPlan() {
     const x = all.find(i => i.id === b.dataset.mp); if (!x) return;
     if (x.own) planEntrySheet(x);
     else if (x.rid && allRecipes().some(r => r.id === x.rid)) recipeSheet(x.rid);
-    else toast(`Eingeplant von ${P}`);
+    else toast(`Eingeplant von ${x.by}`);
   });
   if (!loadRecipes.at && !recipeLoading) loadRecipes().then(() => { if (route.last === 'rezepte' && $('#sheet').hidden) renderRezepte(); });
-  const before = JSON.stringify(partnerState().data?.plan || []);
-  refreshPartner().then(() => { if (route.last === 'rezepte' && (recipeTab || prefs.recipeTab) === 'plan' && $('#sheet').hidden && JSON.stringify(partnerState().data?.plan || []) !== before) renderMealPlan(); });
+  const before = JSON.stringify(mealPlanAll());
+  refreshPartner().then(() => { if (route.last === 'rezepte' && (recipeTab || prefs.recipeTab) === 'plan' && $('#sheet').hidden && JSON.stringify(mealPlanAll()) !== before) renderMealPlan(); });
 }
 
 // Home-Karte „Essensplan“: heute und morgen, unabhängig vom Reiter Essen
 function foodPlanHomeCard() {
-  const t = todayKey(), tm = addDays(t, 1), P = partnerName();
+  const t = todayKey(), tm = addDays(t, 1);
   const all = mealPlanAll(), order = s => PLAN_SLOTS.findIndex(x => x[0] === s);
   const ofDay = k => all.filter(x => x.date === k).sort((a, b) => order(a.slot) - order(b.slot));
   const weekEnd = addDays(weekStartOf(t), 6);
@@ -2431,7 +2525,7 @@ function foodPlanHomeCard() {
   const dayBlock = (k, label) => {
     const items = ofDay(k);
     return `<div class="fp-day"><div class="fp-dlabel"><b>${label}</b><span class="small muted">${parseKey(k).toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'numeric' })}</span></div>
-      <div class="fp-items">${items.length ? items.map(x => `<button class="fp-item" data-fp="${esc(x.id)}"><span class="meal-lbl">${slotLabel(x.slot)}</span><span class="ellipsis">${esc(planTitle(x))}</span>${x.own ? '' : `<span class="li-check other" title="von ${esc(P)}">${esc(P[0]?.toUpperCase() || '?')}</span>`}${x.rid ? `<span class="mp-rec">${RICON.book}</span>` : ''}</button>`).join('')
+      <div class="fp-items">${items.length ? items.map(x => `<button class="fp-item" data-fp="${esc(x.id)}"><span class="meal-lbl">${slotLabel(x.slot)}</span><span class="ellipsis">${esc(planTitle(x))}</span>${x.own ? '' : `<span class="li-check other" title="von ${esc(x.by)}">${esc(x.by[0]?.toUpperCase() || '?')}</span>`}${x.rid ? `<span class="mp-rec">${RICON.book}</span>` : ''}</button>`).join('')
         : `<button class="fp-empty" data-fp-add="${k}">${ICON.plus} noch nichts geplant</button>`}</div></div>`;
   };
   return `<div class="section"><div class="section-head"><h2 class="h-display h-md">Essensplan</h2><a class="small muted" href="#/rezepte" id="fpWeek">Woche ›</a></div>
@@ -2442,7 +2536,6 @@ function foodPlanHomeCard() {
 }
 function bindFoodPlanHome(root) {
   if (!$('.fp-card', root)) return;
-  const P = partnerName();
   $('#fpWeek', root).onclick = ev => { ev.preventDefault(); recipeTab = 'plan'; prefs.recipeTab = 'plan'; savePrefs(); planWeek = 0; go('rezepte'); };
   $$('[data-fp-add]', root).forEach(b => b.onclick = () => planEntrySheet({ date: b.dataset.fpAdd }, renderHome));
   $$('[data-fp]', root).forEach(b => b.onclick = () => {
@@ -2450,7 +2543,7 @@ function bindFoodPlanHome(root) {
     const hasRec = x.rid && allRecipes().some(r => r.id === x.rid);
     if (hasRec) recipeSheet(x.rid);
     else if (x.own) planEntrySheet(x, renderHome);
-    else toast(`Eingeplant von ${P}`);
+    else toast(`Eingeplant von ${x.by}`);
   });
   // Rezepttitel einmal nachladen (nur einmal pro Start, damit es ohne Netz keine Schleife gibt)
   if (!loadRecipes.at && !recipeLoading && !bindFoodPlanHome.tried && mealPlanAll().some(x => x.rid)) (bindFoodPlanHome.tried = true) && loadRecipes().then(() => { if (route.last === 'home' && $('#sheet').hidden) renderHome(); });
@@ -2504,8 +2597,8 @@ function recipeCardHtml(r) {
   const min = r.kind === 'pdf' ? null : recipeMinutes(r);
   const diet = r.kind === 'pdf' ? null : recipeDiet(r);
   const meta = [mainCat(r), r.kind === 'pdf' ? 'PDF' : min ? `${min} Min.` : r.total, diet === 'vegan' || diet === 'vegetarisch' ? DIETS[diet] : '', r.glutenfree ? 'glutenfrei' : '', r.owner && r.owner !== myId() && r.by ? `von ${r.by}` : ''].filter(Boolean).join(' · ');
-  const pName = isPaired() ? partnerState().data?.name : null;
-  const badges = [isMyFav(r) && '<span class="r-fav on" title="Dein Favorit">★</span>', isPartnerFav(r) && pName && `<span class="r-gofav" title="Go-To von ${esc(pName)}">${esc(pName[0].toUpperCase())}★</span>`].filter(Boolean).join('');
+  const fp = favPeople(r);
+  const badges = [isMyFav(r) && '<span class="r-fav on" title="Dein Favorit">★</span>', ...fp.slice(0, 2).map(c => `<span class="r-gofav" title="Go-To von ${esc(connName(c))}">${esc(connInitial(c))}★</span>`)].filter(Boolean).join('');
   return `<button class="card r-card" data-rid="${esc(r.id)}">
     <span class="r-thumb ${r.image ? '' : 'none'}" ${r.image ? `data-rimg="${esc(r.image)}"` : ''}>${r.image ? '' : (r.kind === 'pdf' ? RICON.pdf : RICON.book)}</span>
     <span class="r-txt"><b>${esc(r.title || 'Ohne Titel')}</b>${r.subtitle ? `<span class="small muted ellipsis" style="display:block">${esc(r.subtitle)}</span>` : ''}<span class="small muted" style="display:block">${esc(meta)}${r.incomplete ? ' · <span class="lime">ergänzen</span>' : ''}</span></span>
@@ -2556,12 +2649,13 @@ async function recipeSheet(id) {
   let serv = base;
   const facts = [['Portionen', r.servings], ['Vorbereitung', r.prep], ['Kochzeit', r.cook], ['Gesamt', r.total]].filter(f => f[1]);
   const src = r.source?.url;
+  const canEdit = canEditRecipe(raw);
   openSheet(`<div class="sheet-grip"></div>
     <div class="row between" style="margin-bottom:8px">
       <button class="icon-btn r-favbtn ${isMyFav(r) ? 'on' : ''}" id="rfav" aria-label="Mein Favorit" aria-pressed="${isMyFav(r)}">${RICON.star}</button>
       <div class="row" style="gap:8px">
         ${r.kind === 'recipe' ? `<button class="icon-btn" id="rpdf" aria-label="Als PDF teilen oder speichern">${RICON.share}</button>` : ''}
-        <button class="icon-btn" id="redit" aria-label="Bearbeiten">${ICON.edit}</button>
+        ${canEdit ? `<button class="icon-btn" id="redit" aria-label="Bearbeiten">${ICON.edit}</button>` : ''}
         <button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button>
       </div>
     </div>
@@ -2571,16 +2665,15 @@ async function recipeSheet(id) {
       ${r.intro ? `<p class="r-intro">${esc(r.intro)}</p>` : ''}
       ${(() => {
         if (r.kind === 'pdf') return '';
-        const pName = isPaired() ? partnerState().data?.name : null;
         const d = recipeDiet(r);
-        const t = [d && DIETS[d], r.glutenfree && 'Glutenfrei', r.lactosefree && 'Laktosefrei', isPartnerFav(r) && pName && `★ Go-To von ${pName}`].filter(Boolean);
+        const t = [d && DIETS[d], r.glutenfree && 'Glutenfrei', r.lactosefree && 'Laktosefrei', ...favPeople(r).map(c => `★ Go-To von ${connName(c)}`)].filter(Boolean);
         return t.length ? `<div class="r-tags">${t.map(x => `<span class="tag">${esc(x)}</span>`).join('')}</div>` : '';
       })()}
       ${r.image ? '<div class="r-img" id="rimg"></div>' : ''}
       ${(r.steps || []).length ? `<button class="btn btn-lime btn-block r-cookbtn" id="rcook">${ICON.cook} Kochmodus starten</button>` : ''}
       <button class="btn btn-ghost btn-block" id="rplan" style="margin-top:8px">${ICON.plus} In den Wochenplan</button>
       ${r.kind === 'pdf' ? `<div class="r-pdfbox">${RICON.pdf}<div><b>PDF-Rezept</b><span class="small muted" style="display:block">${r.by ? `hochgeladen von ${esc(r.by)}` : 'eigene Datei'}${r.createdAt ? ` · ${fmtDate(r.createdAt)}` : ''}</span></div></div>
-        <button class="btn btn-lime btn-block" id="rconv" style="margin-top:12px">Als Rezept übernehmen</button><div style="margin-top:12px">${progressHtml('cprog')}</div>
+        ${canEdit ? '<button class="btn btn-lime btn-block" id="rconv" style="margin-top:12px">Als Rezept übernehmen</button>' : ''}<div style="margin-top:12px">${progressHtml('cprog')}</div>
         <p class="tiny-hint" style="margin-top:6px">Liest Zutaten, Schritte und Bild aus dem PDF. Das Original bleibt erhalten.</p>
         <div class="row" style="gap:10px;margin-top:10px"><button class="btn btn-ghost" id="ropen" style="flex:1">PDF öffnen</button><button class="btn btn-ghost" id="rshare" style="flex:1">Teilen / Speichern</button></div>` : ''}
       ${facts.length ? `<div class="r-facts" style="--n:${facts.length}">${facts.map(([k, v]) => `<div><b>${k}</b><span data-fact="${k}">${esc(v)}</span></div>`).join('')}</div>` : ''}
@@ -2588,17 +2681,24 @@ async function recipeSheet(id) {
       ${(r.steps || []).length ? `<h3 class="r-h">Zubereitung</h3><ol class="r-steps">${r.steps.map((s, i) => `<li><span class="r-no">${String(i + 1).padStart(2, '0')}</span><p>${s.title ? `<b>${esc(/[.!?:]$/.test(s.title) ? s.title : `${s.title}.`)}</b> ` : ''}${esc(s.text)}</p></li>`).join('')}</ol>` : ''}
       ${r.remark ? `<div class="r-remark"><b>Anmerkung</b> · ${esc(r.remark)}</div>` : ''}
       ${r.tip ? `<div class="r-tip"><b>Kleiner Tipp</b> · ${esc(r.tip)}</div>` : ''}
-      ${r.kind === 'recipe' && !(r.groups || []).length && !(r.steps || []).length ? `<div class="info-box">Zu diesem Rezept sind noch keine Zutaten und Schritte hinterlegt.${src ? ' Auf der Seite wurden keine Rezeptdaten gefunden.' : ''} Tippe auf ${ICON.edit} zum Ergänzen.</div>` : ''}
+      ${r.kind === 'recipe' && !(r.groups || []).length && !(r.steps || []).length ? `<div class="info-box">Zu diesem Rezept sind noch keine Zutaten und Schritte hinterlegt.${src ? ' Auf der Seite wurden keine Rezeptdaten gefunden.' : ''} ${canEdit ? `Tippe auf ${ICON.edit} zum Ergänzen.` : ''}</div>` : ''}
       ${r.note ? `<p class="r-note">${esc(r.note)}</p>` : ''}
       ${r.kind === 'recipe' && r.pdf ? `<div class="r-pdfbox" style="margin-top:14px">${RICON.pdf}<div style="flex:1"><b>Original-PDF</b><span class="small muted" style="display:block">so wie es hochgeladen wurde</span></div><button class="btn btn-sm btn-ghost" id="ropen">Öffnen</button><button class="icon-btn" id="rshare" aria-label="Original-PDF teilen">${RICON.share}</button></div>` : ''}
       ${src ? `<a class="small lime link-btn" href="${esc(src)}" target="_blank" rel="noopener noreferrer" style="display:inline-flex;gap:6px;margin-top:8px">${RICON.link} Originalseite öffnen</a>` : ''}
-      ${src && r.kind === 'recipe' && db.cloudEnabled ? `<button class="small muted link-btn" id="rregroup" style="display:flex;gap:6px;margin-top:8px">↻ Zutaten mit der Originalseite abgleichen</button>` : ''}
+      ${src && r.kind === 'recipe' && db.cloudEnabled && canEdit ? `<button class="small muted link-btn" id="rregroup" style="display:flex;gap:6px;margin-top:8px">↻ Zutaten mit der Originalseite abgleichen</button>` : ''}
     </div>
-    <button class="btn btn-block btn-danger section" id="rdel" style="background:transparent">Rezept löschen</button>`, body => {
+    ${canEdit ? '<button class="btn btn-block btn-danger section" id="rdel" style="background:transparent">Rezept löschen</button>' : `<p class="tiny-hint section">Rezept von ${esc(r.by || connName(connById(r.owner)))} – nur ansehen, kochen und einplanen.</p>`}`, body => {
     if (r.image) db.recipeFileUrl(r.image).then(u => { const el = $('#rimg', body); if (el && u) el.style.backgroundImage = `url("${u}")`; }).catch(() => {});
     // Favorit pro Person: jede verbundene Person hat ihren eigenen Stern
     $('#rfav', body).onclick = async e => {
       const btn = e.currentTarget; const was = isMyFav(r);
+      // Fremde Rezepte ohne Bearbeiten-Freigabe: Favorit nur in den eigenen Einstellungen merken
+      if (!canEdit) {
+        const f = favOthers().filter(x => x !== r.id); if (!was) f.push(r.id);
+        db.setSetting('favOthers', f); btn.classList.toggle('on', !was); btn.setAttribute('aria-pressed', !was);
+        toast(was ? 'Kein Favorit mehr' : 'Zu deinen Favoriten'); if (route.last === 'rezepte') renderRezepte(); return;
+      }
+      if (was && favOthers().includes(r.id)) db.setSetting('favOthers', favOthers().filter(x => x !== r.id));
       const favBy = was ? favList(r).filter(x => x !== myId()) : [...favList(r), myId()];
       const upd = { ...raw, favBy }; delete upd.fav;
       btn.classList.toggle('on', !was); btn.setAttribute('aria-pressed', !was);
@@ -2606,7 +2706,7 @@ async function recipeSheet(id) {
       catch (err) { btn.classList.toggle('on', was); toast(recipeErrText(err)); }
     };
     $('#rcook', body)?.addEventListener('click', () => cookMode(r, serv / (base || 1)));
-    $('#redit', body).onclick = () => recipeEditor(r);
+    $('#redit', body)?.addEventListener('click', () => recipeEditor(r));
     $('#rregroup', body)?.addEventListener('click', async e => {
       const btn = e.currentTarget; btn.disabled = true; btn.textContent = 'Originalseite wird gelesen …';
       let res = await regroupOne(raw);
@@ -2657,11 +2757,11 @@ async function recipeSheet(id) {
       try { const d = await db.recipeFileData(r.pdf); const blob = await (await fetch(d)).blob(); await saveBlob(new Blob([blob], { type: 'application/pdf' }), pdfFileName(r)); }
       catch (err) { toast(recipeErrText(err)); }
     });
-    $('#rdel', body).onclick = async () => {
-      if (!confirm(`„${r.title || 'Rezept'}“ wirklich löschen?${isPaired() ? ' Es verschwindet auch bei der verbundenen Person.' : ''}`)) return;
+    $('#rdel', body)?.addEventListener('click', async () => {
+      if (!confirm(`„${r.title || 'Rezept'}“ wirklich löschen?${recipePeople().some(c => grants(c, 'recipes')) ? ' Es verschwindet auch bei den Personen, mit denen du Rezepte teilst.' : ''}`)) return;
       try { await db.deleteRecipe(r); recipes = allRecipes().filter(x => x.id !== r.id); closeSheet(); toast('Rezept gelöscht'); if (route.last === 'rezepte') renderRezepte(); }
       catch (err) { toast(recipeErrText(err)); }
-    };
+    });
   });
 }
 
@@ -2922,19 +3022,20 @@ const kindLabel = (k, v) => (LIST_KINDS[k] || []).find(x => x[0] === v)?.[1] || 
 const listsEnabled = () => db.setting('listsOn') !== false;
 const myLists = () => ({ wish: [], date: [], watch: [], ...(db.setting('myLists') || {}) });
 const saveLists = l => db.setSetting('myLists', l);
-const listShareOn = k => (db.setting('listShare') || {})[k] !== false;
-const partnerLists = () => isPaired() ? (partnerState().data?.lists || null) : null;
-const partnerName = () => partnerState().data?.name || 'Partner';
+// Wer sieht meine Liste k / wer teilt seine Liste k mit mir (Freigaben pro Person)
+const listViewers = k => conns().filter(c => grants(c, 'lists', k));
+const listSharers = k => conns().filter(c => granted(c, 'lists', k) && c.data?.lists?.[k]);
+const theirListItems = k => listSharers(k).flatMap(c => c.data.lists[k].map(x => ({ ...x, by: connName(c), byInit: connInitial(c) })));
+// Eine Freigabe ändern und speichern
+async function setPerm(c, change) {
+  const next = JSON.parse(JSON.stringify(c.mine || {})); delete next.migrated; change(next);
+  await db.permSet(c.id, next); c.mine = next; saveConnCache(); publishNow();
+}
 const giftMarks = () => db.setting('giftMarks') || {};
 const safeUrl = u => /^https?:\/\/[^\s"'<>]+$/i.test(u || '') ? u : '';
 const linkHost = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
 let listTab = null;
 
-function sharedLists() {
-  const ml = myLists(), out = {};
-  for (const l of LISTS) if (listShareOn(l.k)) out[l.k] = ml[l.k].filter(x => !x.priv).slice(0, 150).map(({ id, text, note, link, kind, done }) => ({ id, text, note, link, kind, done: !!done }));
-  return out;
-}
 
 const LIST_TABS = () => [...LISTS.map(l => [l.k, l.label]), ['money', 'Ausgaben']];
 const listSeg = tab => `<div class="seg plan-seg" style="margin-bottom:12px">${LIST_TABS().map(([k, l]) => `<button class="${k === tab ? 'on' : ''}" data-lt="${k}">${l}</button>`).join('')}</div>`;
@@ -2946,8 +3047,8 @@ function renderListen() {
   if (tab === 'money') return renderMoney();
   const L = LISTS.find(l => l.k === tab);
   const mine = myLists()[L.k];
-  const paired = isPaired(), pName = partnerName(), shareOn = listShareOn(L.k);
-  const theirs = (partnerLists()?.[L.k] || []).filter(x => !x.done);
+  const paired = isPaired(), viewers = listViewers(L.k), shareOn = viewers.length > 0, vNames = namesOf(viewers);
+  const theirs = theirListItems(L.k).filter(x => !x.done);
   const marks = giftMarks();
   const open = mine.filter(x => !x.done), done = mine.filter(x => x.done);
   const sub = x => [kindLabel(L.k, x.kind), x.note, linkHost(x.link)].filter(Boolean).map(esc).join(' · ');
@@ -2957,7 +3058,7 @@ function renderListen() {
       <button class="li-main" data-ledit="${x.id}"><b>${esc(x.text)}</b><span class="small muted">${sub(x)}${paired && shareOn && x.priv ? `${sub(x) ? ' · ' : ''}privat` : ''}</span></button>
       ${linkBtn(x)}</div>`;
   const theirRow = x => `<div class="li-row">
-      ${L.k === 'wish' ? '' : `<span class="li-check other" title="von ${esc(pName)}">${esc(pName[0]?.toUpperCase() || '?')}</span>`}
+      ${L.k === 'wish' ? '' : `<span class="li-check other" title="von ${esc(x.by)}">${esc(x.byInit)}</span>`}
       <div class="li-main"><b>${esc(x.text)}</b><span class="small muted">${sub(x)}</span></div>
       ${linkBtn(x)}
       ${L.k === 'wish' ? `<button class="li-gift ${marks[x.id] ? 'on' : ''}" data-gift="${esc(x.id)}" aria-pressed="${!!marks[x.id]}">${marks[x.id] ? '✓ Besorgt' : 'Besorgt?'}</button>` : ''}</div>`;
@@ -2965,18 +3066,18 @@ function renderListen() {
   const randomPool = L.k === 'date' ? [...open, ...theirs] : [];
 
   view.innerHTML = `
-    ${topBar(L.title, paired ? (shareOn ? `Geteilt mit ${esc(pName)}` : 'Privat – nur für dich') : 'Nur für dich')}
+    ${topBar(L.title, paired ? (shareOn ? `Geteilt mit ${esc(vNames)}` : 'Privat – nur für dich') : 'Nur für dich')}
     ${listSeg(tab)}
-    ${paired ? `<button class="list-share" id="lshare">${shareOn ? ICON.users : ICON.lock}<span>${shareOn ? `<b>Geteilt mit ${esc(pName)}</b> · private Einträge ausgenommen` : `<b>Privat</b> · ${esc(pName)} sieht diese Liste nicht`}</span><span class="muted" style="margin-left:auto">›</span></button>` : ''}
+    ${paired ? `<button class="list-share" id="lshare">${shareOn ? ICON.users : ICON.lock}<span>${shareOn ? `<b>Geteilt mit ${esc(vNames)}</b> · private Einträge ausgenommen` : `<b>Privat</b> · niemand sonst sieht diese Liste`}</span><span class="muted" style="margin-left:auto">›</span></button>` : ''}
     <form class="list-add" id="ladd"><input class="input" id="lin" placeholder="${esc(L.add)}" maxlength="120" autocomplete="off" enterkeyhint="done"><button class="btn btn-lime" aria-label="Hinzufügen">${ICON.plus}</button></form>
     ${randomPool.length >= 2 ? '<button class="btn btn-ghost btn-block" id="lrand" style="margin-bottom:14px">🎲 Zufällige Idee</button>' : ''}
     ${open.length || (together && theirs.length) ? `<div class="card li-card">${open.map(myRow).join('')}${together ? theirs.map(theirRow).join('') : ''}</div>`
       : `<div class="info-box">${L.empty}</div>`}
     ${done.length ? `<details class="li-done"><summary>${L.done} (${done.length}) ›</summary><div class="card li-card">${done.map(myRow).join('')}</div></details>` : ''}
-    ${!together && paired && theirs.length ? `<div class="section"><div class="section-head"><h2 class="h-display h-md">Wünsche von ${esc(pName)}</h2></div>
-      <div class="card li-card">${theirs.map(theirRow).join('')}</div>
-      <p class="tiny-hint">Was du als besorgt markierst, sieht ${esc(pName)} nicht.</p></div>` : ''}
-    ${!paired && db.cloudEnabled ? '<p class="tiny-hint section">Verbinde dich in den Einstellungen mit deinem Partner, um Listen zu teilen.</p>' : ''}`;
+    ${!together ? listSharers('wish').map(c => { const w = theirs.filter(x => x.by === connName(c)); return w.length ? `<div class="section"><div class="section-head"><h2 class="h-display h-md">Wünsche von ${esc(connName(c))}</h2></div>
+      <div class="card li-card">${w.map(theirRow).join('')}</div>
+      <p class="tiny-hint">Was du als besorgt markierst, sieht ${esc(connName(c))} nicht.</p></div>` : ''; }).join('') : ''}
+    ${!paired && db.cloudEnabled ? '<p class="tiny-hint section">Verbinde dich in den Einstellungen mit anderen, um Listen zu teilen.</p>' : ''}`;
   bindTop(); bindListSeg();
   $('#lshare')?.addEventListener('click', listShareSheet);
   $('#ladd').onsubmit = e => {
@@ -2999,23 +3100,23 @@ function renderListen() {
   });
   $('#lrand')?.addEventListener('click', () => randomIdeaSheet(randomPool));
   // Neue Einträge der anderen Person nachladen (höchstens einmal pro Minute)
-  const before = JSON.stringify(partnerLists());
-  refreshPartner().then(() => { if (route.last === 'listen' && $('#sheet').hidden && !$('#lin')?.value && JSON.stringify(partnerLists()) !== before) renderListen(); });
+  const before = JSON.stringify(theirListItems(L.k));
+  refreshPartner().then(() => { if (route.last === 'listen' && $('#sheet').hidden && !$('#lin')?.value && JSON.stringify(theirListItems(L.k)) !== before) renderListen(); });
 }
 
 function listItemSheet(k, id) {
   const L = LISTS.find(l => l.k === k);
   const orig = myLists()[k].find(x => x.id === id); if (!orig) return;
   let kind = orig.kind;
-  const paired = isPaired(), pName = partnerName();
+  const paired = isPaired(), viewers = listViewers(k), pName = namesOf(viewers);
   openSheet(`<div class="sheet-grip"></div>
     <div class="row between" style="margin-bottom:12px"><h2 class="h-display h-lg">${L.label === 'Wünsche' ? 'Wunsch' : 'Eintrag'}</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
     <div class="field"><label for="liText">Titel</label><input id="liText" class="input" value="${esc(orig.text)}" maxlength="120" autocomplete="off"></div>
     ${LIST_KINDS[k] ? `<div class="chip-row" style="margin:-4px 0 14px">${LIST_KINDS[k].map(([v, l]) => `<button type="button" class="chip ${kind === v ? 'on' : ''}" data-kind="${v}">${l}</button>`).join('')}</div>` : ''}
     <div class="field"><label for="liNote">Notiz</label><textarea id="liNote" class="input" rows="2" maxlength="300" placeholder="${esc(L.note)}">${esc(orig.note || '')}</textarea></div>
     <div class="field"><label for="liLink">Link</label><input id="liLink" class="input" type="url" inputmode="url" value="${esc(orig.link || '')}" placeholder="https://…" autocomplete="off"></div>
-    ${paired ? (listShareOn(k) ? `<button class="toggle-row" id="liShare" aria-pressed="${!orig.priv}"><span><b>Mit ${esc(pName)} teilen</b><span class="small muted" style="display:block">aus = nur du siehst diesen Eintrag</span></span><span class="switch ${orig.priv ? '' : 'on'}"></span></button>`
-      : `<p class="small muted">Diese Liste ist privat – ${esc(pName)} sieht sie nicht.</p>`) : ''}
+    ${paired ? (viewers.length ? `<button class="toggle-row" id="liShare" aria-pressed="${!orig.priv}"><span><b>Mit ${esc(pName)} teilen</b><span class="small muted" style="display:block">aus = nur du siehst diesen Eintrag</span></span><span class="switch ${orig.priv ? '' : 'on'}"></span></button>`
+      : `<p class="small muted">Diese Liste ist privat – niemand sonst sieht sie.</p>`) : ''}
     <div class="err" id="liErr"></div>
     <button class="btn btn-lime btn-block section" id="liSave">Speichern</button>
     <button class="btn btn-block btn-danger" id="liDel" style="background:transparent;margin-top:8px">Löschen</button>`, body => {
@@ -3040,21 +3141,24 @@ function listItemSheet(k, id) {
   });
 }
 
+// Wer sieht diese Liste? Pro verbundener Person an/aus (gleiche Freigabe wie in Einstellungen → Verbindungen)
 function listShareSheet() {
-  const pName = partnerName();
+  const k = LIST_TABS().some(([x]) => x === (listTab || prefs.listTab)) ? (listTab || prefs.listTab) : 'wish';
+  const L = LISTS.find(l => l.k === k) || LISTS[0];
   openSheet(`<div class="sheet-grip"></div>
-    <div class="row between" style="margin-bottom:8px"><h2 class="h-display h-lg">Mit ${esc(pName)} teilen</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
-    <p class="small muted" style="margin:0 0 14px">Geteilte Listen sieht ${esc(pName)} im Reiter Listen. Einzelne Einträge kannst du beim Bearbeiten trotzdem privat halten.</p>
-    <div class="stack">${LISTS.map(l => `<button class="toggle-row" data-lsh="${l.k}" aria-pressed="${listShareOn(l.k)}"><span><b>${l.title}</b><span class="small muted" style="display:block">${listShareOn(l.k) ? 'geteilt' : 'privat'}</span></span><span class="switch ${listShareOn(l.k) ? 'on' : ''}"></span></button>`).join('')}</div>
-    <p class="tiny-hint">Was du bei den Wünschen von ${esc(pName)} als besorgt markierst, sieht ${esc(pName)} nie.</p>
+    <div class="row between" style="margin-bottom:8px"><h2 class="h-display h-lg">${L.title} teilen</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    <p class="small muted" style="margin:0 0 14px">Wähle, wer diese Liste sieht. Einzelne Einträge kannst du beim Bearbeiten trotzdem privat halten.</p>
+    <div class="stack">${conns().map(c => { const on = grants(c, 'lists', L.k); return `<button class="toggle-row" data-lsh="${esc(c.id)}" aria-pressed="${on}"><span class="conn-row"><span class="avatar conn-av" style="background:${esc(c.data?.color || 'var(--card-2)')}">${esc(connInitial(c))}</span><b>${esc(connName(c))}</b></span><span class="switch ${on ? 'on' : ''}"></span></button>`; }).join('')}</div>
+    ${L.k === 'wish' ? '<p class="tiny-hint">Was andere bei deinen Wünschen als besorgt markieren, siehst du nie – und umgekehrt.</p>' : ''}
     <button class="btn btn-lime btn-block section" data-close>Fertig</button>`, body => {
-    $$('[data-lsh]', body).forEach(b => b.onclick = () => {
-      const s = { ...(db.setting('listShare') || {}) }; s[b.dataset.lsh] = !listShareOn(b.dataset.lsh);
-      db.setSetting('listShare', s); renderListen(); listShareSheet();
+    $$('[data-lsh]', body).forEach(b => b.onclick = async () => {
+      const c = connById(b.dataset.lsh); if (!c) return;
+      const on = !grants(c, 'lists', L.k); b.disabled = true;
+      try { await setPerm(c, p => { p.lists = { ...(p.lists || {}), [L.k]: on }; }); renderListen(); listShareSheet(); }
+      catch (e) { b.disabled = false; toast(partnerErr(e)); }
     });
   });
 }
-
 function randomIdeaSheet(pool) {
   const x = pool[Math.floor(Math.random() * pool.length)];
   openSheet(`<div class="sheet-grip"></div>
@@ -3074,11 +3178,19 @@ let moneyGroup = 'all';
 const myExpenses = () => db.setting('expenses') || [];
 const saveExpenses = l => db.setSetting('expenses', l);
 const myGroups = () => db.setting('expGroups') || [];
+// Ausgaben laufen pro Person: eigene Bilanz und eigene Gruppen mit jeder Person, der „Ausgaben“ freigegeben ist
+let moneyWith = null;
+const moneyPeople = () => conns().filter(c => grants(c, 'money') || granted(c, 'money'));
+function moneyPerson() { const ps = moneyPeople(); return ps.find(c => c.id === (moneyWith || prefs.moneyWith)) || ps[0] || null; }
+const moneyP = () => { const c = moneyPerson(); return c ? connName(c) : 'Partner'; };
+const withId = () => moneyPerson()?.id || null;
+const isWith = (x, wid) => wid ? x.with === wid : !x.with;
 function moneyData() {
-  const pd = isPaired() ? (partnerState().data || {}) : {};
-  const list = mergeExpenses(myExpenses(), pd.exp || []);
+  const c = moneyPerson(), wid = c?.id || null;
+  const pd = c && granted(c, 'money') ? (c.data || {}) : {};
+  const list = mergeExpenses(myExpenses().filter(e => isWith(e, wid)), pd.exp || []);
   const seen = new Set(); const groups = [{ id: '', name: 'Allgemein', own: true }];
-  for (const [g, own] of [...myGroups().map(g => [g, true]), ...(pd.groups || []).map(g => [g, false])]) if (!seen.has(g.id)) { seen.add(g.id); groups.push({ ...g, own }); }
+  for (const [g, own] of [...myGroups().filter(g => isWith(g, wid)).map(g => [g, true]), ...(pd.groups || []).map(g => [g, false])]) if (!seen.has(g.id)) { seen.add(g.id); groups.push({ ...g, own }); }
   // Einträge, deren Gruppe es nicht mehr gibt, zählen zu „Allgemein“
   for (const e of list) if (e.group && !seen.has(e.group)) e.group = '';
   return { list, groups, bal: balances(list) };
@@ -3087,7 +3199,7 @@ const groupName = (groups, id) => groups.find(g => g.id === (id || ''))?.name ||
 const signedEur = c => `${c > 0 ? '+' : c < 0 ? '−' : ''}${fmtEur(Math.abs(c))}`;
 
 function renderMoney() {
-  const P = partnerName(), paired = isPaired();
+  const mp = moneyPerson(), people = moneyPeople(), P = moneyP(), paired = !!mp;
   const { list, groups, bal } = moneyData();
   if (moneyGroup !== 'all' && !groups.some(g => g.id === moneyGroup)) moneyGroup = 'all';
   const scopeBal = moneyGroup === 'all' ? bal.total : (bal.by[moneyGroup] || 0);
@@ -3110,8 +3222,9 @@ function renderMoney() {
   }).join('');
 
   view.innerHTML = `
-    ${topBar('Ausgaben', paired ? `Gemeinsam mit ${esc(P)}` : 'Zu zweit Kosten teilen')}
+    ${topBar('Ausgaben', paired ? `Bilanz mit ${esc(P)}` : 'Zu zweit Kosten teilen')}
     ${listSeg('money')}
+    ${people.length > 1 ? `<div class="chip-row money-people">${people.map(c => `<button class="chip ${c === mp ? 'on' : ''}" data-mw="${esc(c.id)}"><span class="avatar conn-av sm" style="background:${esc(c.data?.color || 'var(--card-2)')}">${esc(connInitial(c))}</span>${esc(connName(c))}</button>`).join('')}</div>` : ''}
     <div class="card money-hero ${scopeBal > 0 ? 'pos' : scopeBal < 0 ? 'neg' : ''}">
       <p class="eyebrow">${moneyGroup === 'all' ? 'Bilanz gesamt' : `Bilanz · ${esc(curGroup.name)}`}</p>
       <div class="money-total">${balTxt(scopeBal)}</div>
@@ -3124,10 +3237,11 @@ function renderMoney() {
     </div>
     ${moneyGroup !== 'all' && moneyGroup !== '' ? `<button class="link-btn small muted" id="mgEdit" style="margin:-4px 0 12px">${ICON.edit} Gruppe „${esc(curGroup.name)}“ bearbeiten</button>` : ''}
     ${shown.length ? `<div class="card li-card">${rows}</div>` : `<div class="info-box">${moneyGroup === 'all' ? `Trag hier ein, was ihr füreinander bezahlt habt. Die App rechnet aus, wer wem wie viel schuldet. Für Bereiche wie Garten oder Urlaub kannst du eigene Gruppen anlegen.` : 'In dieser Gruppe gibt es noch keine Einträge.'}</div>`}
-    ${!paired && db.cloudEnabled ? '<p class="tiny-hint section">Verbinde dich in den Einstellungen mit deinem Partner – dann seht ihr beide dieselben Ausgaben und dieselbe Bilanz.</p>' : ''}
+    ${!paired && db.cloudEnabled ? `<p class="tiny-hint section">${isPaired() ? 'Gib unter Einstellungen → Verbindungen bei einer Person „Ausgaben“ frei – dann habt ihr eine gemeinsame Bilanz.' : 'Verbinde dich in den Einstellungen mit jemandem und gib „Ausgaben“ frei – dann seht ihr beide dieselben Ausgaben und dieselbe Bilanz.'}</p>` : ''}${paired && !grants(mp, 'money') ? `<p class="tiny-hint section">${esc(P)} sieht deine Einträge erst, wenn du „Ausgaben“ für ${esc(P)} freigibst.</p>` : ''}${paired && !granted(mp, 'money') ? `<p class="tiny-hint section">${esc(P)} hat „Ausgaben“ für dich noch nicht freigegeben – du siehst nur deine eigenen Einträge.</p>` : ''}
     ${paired ? `<p class="tiny-hint section">Einträge von ${esc(P)} sind mit „${esc(P[0]?.toUpperCase() || '?')}“ markiert und können nur von ${esc(P)} geändert werden.</p>` : ''}`;
   bindTop(); bindListSeg();
   $$('[data-mg]').forEach(b => b.onclick = () => { moneyGroup = b.dataset.mg; renderMoney(); });
+  $$('[data-mw]').forEach(b => b.onclick = () => { moneyWith = b.dataset.mw; prefs.moneyWith = moneyWith; savePrefs(); moneyGroup = 'all'; renderMoney(); });
   $('#mgNew').onclick = () => groupSheet(null);
   $('#mgEdit')?.addEventListener('click', () => groupSheet(curGroup));
   $('#expAdd').onclick = () => expenseSheet(null);
@@ -3136,12 +3250,13 @@ function renderMoney() {
     if (b.dataset.own) return expenseSheet(myExpenses().find(e => e.id === b.dataset.exp) || null);
     toast(`Angelegt von ${P} – nur ${P} kann das ändern`);
   });
-  const before = JSON.stringify([partnerState().data?.exp, partnerState().data?.groups]);
-  refreshPartner().then(() => { if (route.last === 'listen' && $('#sheet').hidden && JSON.stringify([partnerState().data?.exp, partnerState().data?.groups]) !== before) renderMoney(); });
+  const snap = () => JSON.stringify(moneyPeople().map(c => [c.id, c.data?.exp, c.data?.groups]));
+  const before = snap();
+  refreshPartner().then(() => { if (route.last === 'listen' && $('#sheet').hidden && snap() !== before) renderMoney(); });
 }
 
 function expenseSheet(orig) {
-  const P = partnerName(); const { groups } = moneyData();
+  const P = moneyP(); const { groups } = moneyData();
   let paidBy = orig?.paidBy || 'me', split = orig?.split || 'half', group = orig ? (orig.group || '') : (moneyGroup === 'all' ? '' : moneyGroup);
   if (orig?.settle) return settleSheet(orig);
   const chips = (name, opts, cur) => `<div class="chip-row wrap" data-chips="${name}">${opts.map(([v, l]) => `<button type="button" class="chip ${cur === v ? 'on' : ''}" data-v="${esc(v)}">${esc(l)}</button>`).join('')}</div>`;
@@ -3196,7 +3311,7 @@ function expenseSheet(orig) {
       if (!desc) { $('#exErr', body).textContent = 'Wofür war die Ausgabe?'; return; }
       if (!c) { $('#exErr', body).textContent = 'Bitte einen Betrag eintragen, z. B. 12,50.'; return; }
       if (c.err) { $('#exErr', body).textContent = c.err; return; }
-      const e = { id: orig?.id || db.uid(), at: orig?.at || new Date().toISOString(), date: $('#exDate', body).value || todayKey(), desc, amount: c.amount, myPart: c.myPart, paidBy, split, ...(group ? { group } : {}) };
+      const e = { id: orig?.id || db.uid(), at: orig?.at || new Date().toISOString(), date: $('#exDate', body).value || todayKey(), desc, amount: c.amount, myPart: c.myPart, paidBy, split, ...(group ? { group } : {}), ...(orig?.with || withId() ? { with: orig?.with || withId() } : {}) };
       saveExpenses([...myExpenses().filter(x => x.id !== e.id), e]); closeSheet(); renderMoney();
       toast(orig ? 'Gespeichert' : 'Ausgabe eingetragen');
     };
@@ -3205,7 +3320,7 @@ function expenseSheet(orig) {
 }
 
 function settleSheet(orig) {
-  const P = partnerName(); const { groups, bal } = moneyData();
+  const P = moneyP(); const { groups, bal } = moneyData();
   const scope = orig ? (orig.group || '') : moneyGroup;
   const b = orig ? (orig.paidBy === 'me' ? -orig.amount : orig.amount) : (scope === 'all' ? bal.total : (bal.by[scope] || 0));
   const scopeName = scope === 'all' ? 'alle Gruppen' : groupName(groups, scope);
@@ -3223,7 +3338,7 @@ function settleSheet(orig) {
     $('#stSave', body).onclick = () => {
       const amt = parseCents($('#stAmt', body).value);
       if (!amt) { $('#stErr', body).textContent = 'Bitte einen Betrag eintragen.'; return; }
-      const base = { id: orig?.id || db.uid(), at: orig?.at || new Date().toISOString(), date: $('#stDate', body).value || todayKey(), desc: 'Ausgleich' };
+      const base = { id: orig?.id || db.uid(), at: orig?.at || new Date().toISOString(), date: $('#stDate', body).value || todayKey(), desc: 'Ausgleich', ...(withId() ? { with: withId() } : {}) };
       const entries = orig ? [{ ...orig, ...base, amount: amt, myPart: orig.paidBy === 'me' ? 0 : amt }]
         : settleEntries(bal, scope, amt, base);
       const ids = new Set(entries.map(e => e.id));
@@ -3235,7 +3350,7 @@ function settleSheet(orig) {
 }
 
 function groupSheet(g) {
-  const P = partnerName();
+  const P = moneyP();
   if (g && !g.own) { toast(`Diese Gruppe hat ${P} angelegt – nur ${P} kann sie ändern`); return; }
   const { list } = moneyData(); const usedBy = g ? list.filter(e => (e.group || '') === g.id).length : 0;
   openSheet(`<div class="sheet-grip"></div>
@@ -3250,7 +3365,7 @@ function groupSheet(g) {
       if (!name) { $('#grErr', body).textContent = 'Gib der Gruppe einen Namen.'; return; }
       if (moneyData().groups.some(x => x.id !== g?.id && x.name.toLowerCase() === name.toLowerCase())) { $('#grErr', body).textContent = 'Eine Gruppe mit diesem Namen gibt es schon.'; return; }
       const id = g?.id || db.uid();
-      db.setSetting('expGroups', [...myGroups().filter(x => x.id !== id), { id, name }]);
+      db.setSetting('expGroups', [...myGroups().filter(x => x.id !== id), { id, name, ...(g?.with || withId() ? { with: g?.with || withId() } : {}) }]);
       moneyGroup = id; closeSheet(); renderMoney();
     };
     $('#grDel', body)?.addEventListener('click', () => {
@@ -3353,7 +3468,7 @@ const HOME_BLOCKS = [
   { k: 'cycle', label: 'Zyklus', feature: () => !!db.setting('diary') },
   { k: 'meals', label: 'Essen', hint: 'Mahlzeiten-Tagebuch und Beschwerden', feature: () => mealsEnabled() },
   { k: 'foodplan', label: 'Essensplan', hint: 'was heute und morgen auf den Tisch kommt', feature: () => recipesEnabled(), off: 'erscheint, wenn Rezepte eingeschaltet sind' },
-  { k: 'partner', label: 'Partner', feature: () => isPaired(), off: 'erscheint, sobald ihr verbunden seid' },
+  { k: 'partner', label: 'Verbindungen', hint: 'Training und Zyklus der Personen, die das mit dir teilen', feature: () => isPaired(), off: 'erscheint, sobald du mit jemandem verbunden bist' },
   { k: 'recovery', label: 'Erholung', hint: 'Körper mit Muskeln' },
   { k: 'week', label: 'Diese Woche', hint: 'Wochentage mit Plan' },
   { k: 'stats', label: 'Wochenzahlen', hint: 'Einheiten, bewegtes Gewicht, gesamt' },

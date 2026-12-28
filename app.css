@@ -796,3 +796,11 @@ body.cooking { overflow: hidden; }
 .fp-foot .link-btn { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; flex: none; }
 .fp-foot .link-btn .ico { width: 15px; height: 15px; }
 .info-box.regroup { margin-bottom: 12px; }
+
+/* Verbindungen */
+.conn-row { display: flex; align-items: center; gap: 12px; min-width: 0; text-align: left; }
+.avatar.conn-av { width: 34px; height: 34px; font-size: 15px; flex: none; color: #111; }
+.avatar.conn-av.sm { width: 20px; height: 20px; font-size: 11px; margin-right: 6px; }
+.toggle-row.conn-sub { margin-left: 18px; width: calc(100% - 18px); }
+.money-people { margin-bottom: 12px; }
+.money-people .chip { display: inline-flex; align-items: center; }

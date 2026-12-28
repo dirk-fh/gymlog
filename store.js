@@ -287,10 +287,11 @@ export function adoptLocalProfile(id) {
 const SHARED_TABLE = 'gymlog_shared';
 const saveListeners = new Set();
 export function onSaved(fn) { saveListeners.add(fn); }
+const PARTNER_CODES = ['already_paired', 'already_linked', 'invalid_code', 'own_code', 'too_many', 'not_linked'];
 function partnerError(error) {
   const m = error?.message || '';
-  if (/gymlog_|schema cache|does not exist|PGRST20/i.test(m) && !/already_paired|invalid_code|own_code/.test(m)) return new Error('setup');
-  for (const k of ['already_paired', 'invalid_code', 'own_code']) if (m.includes(k)) return new Error(k);
+  if (/gymlog_|schema cache|does not exist|PGRST20|PGRST202/i.test(m) && !PARTNER_CODES.some(k => m.includes(k))) return new Error('setup');
+  for (const k of PARTNER_CODES) if (m.includes(k)) return new Error(k);
   if (/fetch|network/i.test(m) || !navigator.onLine) return new Error('offline');
   return new Error(m || 'error');
 }
@@ -314,6 +315,34 @@ export async function publishShared(data) {
   return true;
 }
 export function forgetShared() { if (user) localStorage.removeItem('gymlog.sharedSent.' + user.id); }
+// ---------- Mehrere Verbindungen (braucht setup-verbindungen.sql) ----------
+// Pro verbundener Person eine eigene Zusammenfassung (gymlog_shared_to) mit genau den freigegebenen Bereichen.
+const SHARED_TO = 'gymlog_shared_to';
+export const linksList = () => rpc('gymlog_links_list');
+export const inviteStatus = () => rpc('gymlog_invite_status');
+export const inviteCreate = () => rpc('gymlog_invite_create');
+export const inviteJoin = code => rpc('gymlog_invite_join', { p_code: code });
+export const permSet = (other, perms) => rpc('gymlog_perm_set', { other, p: perms });
+export const unlink = other => rpc('gymlog_unlink', { other });
+const sentKey = viewer => `gymlog.sentTo.${user?.id}.${viewer}`;
+export async function publishTo(viewer, data) {
+  if (!client || !user) return false;
+  const json = JSON.stringify(data);
+  if (localStorage.getItem(sentKey(viewer)) === json) return true;
+  const { error } = await client.from(SHARED_TO).upsert({ owner: user.id, viewer, data, updated_at: new Date().toISOString() });
+  if (error) return false;
+  localStorage.setItem(sentKey(viewer), json);
+  return true;
+}
+export function forgetSentTo(viewer) { if (user) localStorage.removeItem(sentKey(viewer)); }
+// Alle Zusammenfassungen, die andere für mich veröffentlicht haben → { [owner]: data }
+export async function fetchSharedToMe() {
+  if (!client || !user) throw new Error('offline');
+  const { data, error } = await client.from(SHARED_TO).select('owner, data, updated_at').eq('viewer', user.id);
+  if (error) throw partnerError(error);
+  return Object.fromEntries((data || []).map(r => [r.owner, { ...r.data, updatedAt: r.updated_at }]));
+}
+
 // Zusammenfassung der verbundenen Person (RLS liefert nur deren Zeile)
 export async function fetchPartner() {
   if (!client || !user) throw new Error('offline');
