@@ -2279,44 +2279,77 @@ function renderRezepte() {
 // ---------- Zutaten-Gruppen für schon importierte Rezepte nachladen ----------
 // Betrifft Rezepte von Webseiten, deren Zutaten noch in einer einzigen Liste ohne Überschrift stehen.
 // Die Seite wird erneut gelesen; die vorhandenen Zutaten (auch selbst geänderte) werden nur in Gruppen sortiert.
+// grpChecked: 2 = mit der aktuellen Erkennung geprüft (ältere Markierungen werden noch einmal geprüft).
+const REGROUP_V = 2;
 let regroupRun = null;
-const regroupTodo = () => allRecipes().filter(r => r.kind !== 'pdf' && r.source?.url && !r.grpChecked && (r.groups || []).length === 1 && !r.groups[0].name && r.groups[0].items.length >= 3);
+const flatItems = r => (r.groups || []).flatMap(g => g.items || []);
+const regroupTodo = () => allRecipes().filter(r => r.kind !== 'pdf' && r.source?.url && r.grpChecked !== REGROUP_V && !(r.groups || []).some(g => g.name) && flatItems(r).length >= 3);
+// Ein Rezept mit seiner Originalseite abgleichen → { status, n?, detail? }
+// status: grouped | none | nogroups (Seite hat keine Bestandteile) | old_fn | fatal | error
+async function regroupOne(raw, { usePage = false } = {}) {
+  let res;
+  try { res = await db.importRecipeUrl(raw.source.url); }
+  catch (e) {
+    if (['setup', 'setup_fn', 'offline', 'local', 'auth', 'fn_down'].includes(e.message)) return { status: 'fatal', detail: recipeErrText(e) };
+    return { status: 'error', detail: recipeErrText(e) };
+  }
+  if (res?.outline == null) return { status: 'old_fn' };
+  const page = parseImport(res);
+  const pageNamed = (page.groups || []).filter(g => g.name).length;
+  let groups = groupsFromOutline(flatItems(raw), res.outline);
+  // Zutaten wurden in der App geändert und passen nicht mehr zur Seite → auf Wunsch die Zutaten der Seite übernehmen
+  if (!groups && usePage && pageNamed >= 2) groups = page.groups;
+  const status = groups ? 'grouped' : pageNamed >= 2 ? 'none' : 'nogroups';
+  upsertLocal(await db.saveRecipe({ ...raw, ...(groups ? { groups } : {}), grpChecked: REGROUP_V }));
+  return { status, n: groups?.length, pageNamed };
+}
+const REGROUP_TXT = {
+  grouped: r => `in ${r.n} Bestandteile sortiert`,
+  nogroups: () => 'Die Seite teilt die Zutaten nicht auf',
+  none: () => 'Bestandteile gefunden, aber die Zutaten wurden in der App geändert – im Rezept einzeln abgleichen',
+  error: r => `Seite nicht erreichbar${r.detail ? ` (${r.detail})` : ''}`,
+};
 function regroupBanner() {
   if (!db.cloudEnabled) return '';
-  if (regroupRun) return `<div class="info-box regroup" id="rgBox"><b>Zutaten-Gruppen werden geladen …</b><span class="small muted" style="display:block" id="rgTxt">${esc(regroupRun.txt || '')}</span></div>`;
+  if (regroupRun) return `<div class="info-box regroup" id="rgBox"><b>Rezepte werden mit den Originalseiten abgeglichen …</b><span class="small muted" style="display:block" id="rgTxt">${esc(regroupRun.txt || '')}</span></div>`;
   const n = regroupTodo().length;
-  if (!n || db.setting('regroupHide')) return '';
+  if (!n || db.setting('regroupHide2')) return '';
   return `<div class="info-box regroup" id="rgBox"><b>Zutaten nach Bestandteilen sortieren</b>
-    <span class="small muted" style="display:block;margin:2px 0 10px">Viele Rezeptseiten teilen die Zutaten auf, z. B. „Für den Teig“ und „Für die Creme“. Für ${n} ${n === 1 ? 'importiertes Rezept' : 'importierte Rezepte'} kann die App das jetzt nachholen. Dann stimmen auch die Mengen im Kochmodus pro Schritt.</span>
-    <div class="row" style="gap:8px"><button class="btn btn-sm btn-lime" id="rgGo">Jetzt nachholen</button><button class="btn btn-sm btn-ghost" id="rgHide">Nicht jetzt</button></div></div>`;
+    <span class="small muted" style="display:block;margin:2px 0 10px">Viele Rezeptseiten teilen die Zutaten auf, z. B. „Für den Teig“ und „Für die Creme“. ${n} ${n === 1 ? 'Rezept' : 'Rezepte'} von Webseiten ${n === 1 ? 'kann' : 'können'} jetzt mit der Originalseite abgeglichen werden. Dann stimmen auch die Mengen im Kochmodus pro Schritt.</span>
+    <div class="row" style="gap:8px"><button class="btn btn-sm btn-lime" id="rgGo">Jetzt abgleichen</button><button class="btn btn-sm btn-ghost" id="rgHide">Nicht jetzt</button></div></div>`;
 }
 function bindRegroup() {
-  $('#rgHide')?.addEventListener('click', () => { db.setSetting('regroupHide', true); renderRezepte(); });
+  $('#rgHide')?.addEventListener('click', () => { db.setSetting('regroupHide2', true); renderRezepte(); });
   $('#rgGo')?.addEventListener('click', async () => {
     const todo = regroupTodo(); regroupRun = { txt: '' };
-    let done = 0, grouped = 0, err = null;
+    const results = []; let fatal = null;
     const show = txt => { regroupRun.txt = txt; const el = $('#rgTxt'); if (el) el.textContent = txt; };
     renderRezepte();
-    for (const raw of todo) {
-      show(`${done + 1} von ${todo.length}: ${raw.title || 'Rezept'}`);
-      try {
-        const res = await db.importRecipeUrl(raw.source.url);
-        if (res.outline == null) { err = 'old_fn'; break; }
-        const groups = groupsFromOutline(raw.groups[0].items, res.outline);
-        upsertLocal(await db.saveRecipe({ ...raw, ...(groups ? { groups } : {}), grpChecked: true }));
-        if (groups) grouped++;
-      } catch (e) {
-        if (['setup', 'setup_fn', 'offline', 'local', 'auth'].includes(e.message)) { err = e.message; break; }
-        // Seite nicht erreichbar: beim nächsten Mal erneut versuchen
-      }
-      done++;
+    for (const [i, raw] of todo.entries()) {
+      show(`${i + 1} von ${todo.length}: ${raw.title || 'Rezept'}`);
+      const r = await regroupOne(raw);
+      if (r.status === 'old_fn' || r.status === 'fatal') { fatal = r; break; }
+      results.push([raw, r]);
     }
     regroupRun = null;
     if (route.last === 'rezepte') renderRezepte();
-    if (err === 'old_fn') toast('Bitte zuerst die Import-Funktion „rezept-import“ in Supabase aktualisieren');
-    else if (err) toast(recipeErrText({ message: err }));
-    else toast(grouped ? `${grouped} ${grouped === 1 ? 'Rezept' : 'Rezepte'} nach Bestandteilen sortiert` : 'Bei keinem Rezept wurden Bestandteile gefunden');
+    if (fatal) { regroupFailSheet(fatal); return; }
+    const ok = results.filter(([, r]) => r.status === 'grouped').length;
+    openSheet(`<div class="sheet-grip"></div>
+      <div class="row between" style="margin-bottom:6px"><h2 class="h-display h-lg">Abgleich fertig</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+      <p class="small muted" style="margin:0 0 12px">${ok ? `${ok} ${ok === 1 ? 'Rezept wurde' : 'Rezepte wurden'} nach Bestandteilen sortiert.` : 'Es wurde kein Rezept umsortiert.'}</p>
+      <div class="card li-card">${results.map(([raw, r]) => `<div class="li-row"><span class="li-check ${r.status === 'grouped' ? 'on' : ''}">${r.status === 'grouped' ? ICON.check : ''}</span><div class="li-main"><b>${esc(raw.title || 'Rezept')}</b><span class="small muted">${esc(REGROUP_TXT[r.status](r))}</span></div></div>`).join('')}</div>
+      <button class="btn btn-lime btn-block section" data-close>Fertig</button>`);
   });
+}
+function regroupFailSheet(r) {
+  openSheet(`<div class="sheet-grip"></div>
+    <div class="row between" style="margin-bottom:6px"><h2 class="h-display h-lg">Abgleich nicht möglich</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    ${r.status === 'old_fn'
+      ? `<p class="muted">In Supabase läuft noch die alte Fassung der Import-Funktion. Sie schickt den Seitentext noch nicht mit, darum kann die App die Bestandteile nicht erkennen.</p>
+         <p class="small muted">Supabase → Edge Functions → <b>rezept-import</b> → Code komplett durch den neuen Inhalt von <b>supabase-rezept-import.ts</b> ersetzen → <b>Deploy</b>. „Verify JWT“ bleibt aus.</p>`
+      : `<p class="muted">${esc(r.detail || 'Die Import-Funktion ist nicht erreichbar.')}</p>`}
+    <button class="btn btn-lime btn-block section" data-close>OK</button>`);
 }
 
 // ---------- Essensplan für die Woche (im Reiter Rezepte) ----------
@@ -2559,6 +2592,7 @@ async function recipeSheet(id) {
       ${r.note ? `<p class="r-note">${esc(r.note)}</p>` : ''}
       ${r.kind === 'recipe' && r.pdf ? `<div class="r-pdfbox" style="margin-top:14px">${RICON.pdf}<div style="flex:1"><b>Original-PDF</b><span class="small muted" style="display:block">so wie es hochgeladen wurde</span></div><button class="btn btn-sm btn-ghost" id="ropen">Öffnen</button><button class="icon-btn" id="rshare" aria-label="Original-PDF teilen">${RICON.share}</button></div>` : ''}
       ${src ? `<a class="small lime link-btn" href="${esc(src)}" target="_blank" rel="noopener noreferrer" style="display:inline-flex;gap:6px;margin-top:8px">${RICON.link} Originalseite öffnen</a>` : ''}
+      ${src && r.kind === 'recipe' && db.cloudEnabled ? `<button class="small muted link-btn" id="rregroup" style="display:flex;gap:6px;margin-top:8px">↻ Zutaten mit der Originalseite abgleichen</button>` : ''}
     </div>
     <button class="btn btn-block btn-danger section" id="rdel" style="background:transparent">Rezept löschen</button>`, body => {
     if (r.image) db.recipeFileUrl(r.image).then(u => { const el = $('#rimg', body); if (el && u) el.style.backgroundImage = `url("${u}")`; }).catch(() => {});
@@ -2573,7 +2607,16 @@ async function recipeSheet(id) {
     };
     $('#rcook', body)?.addEventListener('click', () => cookMode(r, serv / (base || 1)));
     $('#redit', body).onclick = () => recipeEditor(r);
-    $('#rplan', body).onclick = () => planEntrySheet({ rid: r.id, text: r.title, date: todayKey() }, () => { if (route.last === 'rezepte') renderRezepte(); });
+    $('#rregroup', body)?.addEventListener('click', async e => {
+      const btn = e.currentTarget; btn.disabled = true; btn.textContent = 'Originalseite wird gelesen …';
+      let res = await regroupOne(raw);
+      if (res.status === 'none' && confirm('Auf der Seite sind die Zutaten in Bestandteile aufgeteilt, aber deine Zutaten wurden in der App geändert und passen nicht mehr dazu.\n\nZutaten von der Originalseite übernehmen? Deine Änderungen an den Zutaten gehen dabei verloren.')) res = await regroupOne(raw, { usePage: true });
+      if (res.status === 'old_fn' || res.status === 'fatal') { regroupFailSheet(res); return; }
+      if (res.status === 'grouped') { toast(`Zutaten in ${res.n} Bestandteile sortiert`); if (route.last === 'rezepte') renderRezepte(); recipeSheet(r.id); return; }
+      toast(res.status === 'none' ? 'Nichts geändert' : REGROUP_TXT[res.status](res));
+      btn.disabled = false; btn.textContent = '↻ Zutaten mit der Originalseite abgleichen';
+    });
+    $('#rplan', body).onclick =() => planEntrySheet({ rid: r.id, text: r.title, date: todayKey() }, () => { if (route.last === 'rezepte') renderRezepte(); });
     // Portionsrechner: Mengen proportional umrechnen
     const setServ = n => {
       serv = Math.max(1, Math.min(60, n));
