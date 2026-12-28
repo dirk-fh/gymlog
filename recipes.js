@@ -59,6 +59,59 @@ function stepsOf(ins) {
   return out;
 }
 
+// ---------- Zutaten-Gruppen aus dem Seitentext ----------
+// Viele Seiten (z. B. Chefkoch) teilen die Zutaten in „Für den Teig:“, „Für die Creme:“ … auf,
+// in den Rezeptdaten steht aber nur eine flache Liste. Die Import-Funktion schickt den sichtbaren
+// Seitentext mit (Überschriften mit "## "). Hier werden die Zutaten der Reihe nach im Text gesucht
+// und die Überschrift direkt davor als Gruppe übernommen.
+const coreWord = item => {
+  const w = String(item).replace(/\([^)]*\)/g, ' ').toLowerCase().match(/[a-zäöüß][a-zäöüß-]+/g) || [];
+  return w.filter(x => !/^(etwas|evtl|ca|nach|belieben|und|oder|zum|zur|für)$/.test(x)).pop() || '';
+};
+const SKIP_HEAD = /^(zutaten|ingredients?|zubereitung|anleitung|portionen?|für \d|nährwerte|utensilien|tipp)/i;
+export function groupName(h) {
+  let n = String(h).replace(/^#+\s*/, '').replace(/\([^)]*\)/g, ' ').replace(/[:：]\s*$/, '').replace(/\s+/g, ' ').trim();
+  n = n.replace(/^(für|for)\s+(den|die|das|dem|the)?\s*/i, '').replace(/[:：]/g, '').trim();
+  return n ? n.charAt(0).toUpperCase() + n.slice(1) : '';
+}
+const isHeadLine = l => (/^## /.test(l) || (/[:：]$/.test(l) && l.length <= 60 && !/^\d/.test(l))) && l.replace(/^## /, '').length <= 70;
+export function groupsFromOutline(items, outline) {
+  const flat = (items || []).filter(Boolean);
+  const lines = String(outline || '').split('\n');
+  if (flat.length < 3 || lines.length < 3) return null;
+  const cores = flat.map(coreWord);
+  const hit = (line, i) => { const c = cores[i]; if (!c || line.length > 220 || /^## /.test(line)) return false; return new RegExp(`(^|[^a-zäöüß])${c.replace(/[-]/g, '\\-')}($|[^a-zäöüß])`, 'i').test(line); };
+  // Bester Durchlauf: von jeder Stelle aus, an der die erste Zutat steht, der Reihe nach weitersuchen
+  let best = null;
+  for (let s = 0; s < lines.length; s++) {
+    if (!hit(lines[s], 0)) continue;
+    const pos = [s]; let p = 1, l = s + 1;
+    for (; l < lines.length && p < flat.length && l - pos[pos.length - 1] < 40; l++) {
+      for (let q = p; q < Math.min(p + 3, flat.length); q++) if (hit(lines[l], q)) { while (pos.length < q) pos.push(-1); pos.push(l); p = q + 1; break; }
+    }
+    const found = pos.filter(x => x >= 0).length;
+    if (!best || found > best.found) best = { pos, found };
+    if (found === flat.length) break;
+  }
+  if (!best || best.found < flat.length * 0.7) return null;
+  // Überschrift zwischen der vorigen und dieser Zutat → neue Gruppe ab dieser Zutat
+  const groups = []; let prevLine = -1;
+  flat.map((_, i) => best.pos[i] ?? -1).forEach((li, i) => {
+    let name = null;
+    if (li >= 0) {
+      const from = i === 0 ? Math.max(0, li - 12) : prevLine + 1;
+      for (let x = li - 1; x >= from; x--) {
+        const l = lines[x];
+        if (isHeadLine(l)) { const raw = l.replace(/^## /, ''); if (!SKIP_HEAD.test(raw) && groupName(raw)) name = groupName(raw); break; }
+      }
+      prevLine = li;
+    }
+    if (name !== null || !groups.length) groups.push({ name: name || '', items: [] });
+    groups[groups.length - 1].items.push(flat[i]);
+  });
+  return groups.filter(g => g.name).length >= 2 || (groups.length >= 2 && groups.some(g => g.name)) ? groups : null;
+}
+
 // Antwort der Import-Funktion → Rezept-Entwurf
 export function parseImport(res) {
   const r = findRecipe(res.jsonld);
@@ -72,13 +125,14 @@ export function parseImport(res) {
   const prep = minutesOf(first(r.prepTime)), cook = minutesOf(first(r.cookTime)), total = minutesOf(first(r.totalTime)) || (prep && cook ? prep + cook : null);
   const yieldTxt = clean([].concat(r.recipeYield || []).map(String).find(y => /\d/.test(y)) || first(r.recipeYield) || '');
   const author = clean(first(r.author)?.name || (typeof first(r.author) === 'string' ? first(r.author) : ''));
+  const items = [].concat(r.recipeIngredient || r.ingredients || []).map(clean).filter(Boolean);
   return {
     ...base, found: true, title, subtitle,
     category: [first(r.recipeCategory), first(r.recipeCuisine)].map(clean).filter(Boolean).join(' · '),
     intro: clean(first(r.description) || res.meta?.description),
     servings: yieldTxt.replace(/\s*(portionen|portion|servings?|personen|stück)\b.*$/i, '').trim() || yieldTxt,
     prep: fmtMin(prep), cook: fmtMin(cook), total: fmtMin(total),
-    groups: [{ name: '', items: [].concat(r.recipeIngredient || r.ingredients || []).map(clean).filter(Boolean) }].filter(g => g.items.length),
+    groups: groupsFromOutline(items, res.outline) || [{ name: '', items }].filter(g => g.items.length),
     ...splitRemarks(stepsOf(r.recipeInstructions)),
     note: `Quelle: ${[author, site].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(' · ')}${res.url ? ` – ${res.url}` : ''}`,
   };
@@ -289,7 +343,7 @@ export function splitIngredient(line) {
   s = s.slice(m[0].length);
   const u = s.match(UNIT_RE);
   const unit = u ? u[1] : '';
-  if (u) s = s.slice(u[0].length);
+  if (u) s = s.slice(u[0].length).replace(/^\((n|en|e|s|er)\)\.?\s*/, ''); // „Prise(n) Salz“ → „Salz“
   // Mengenangabe ohne Zutat (z. B. "2026") nicht zerlegen
   if (!s.trim() && !unit) return { amount: '', unit: '', name: String(line).trim(), qty: null };
   const qty = amount.split('–').map(num);
@@ -328,6 +382,7 @@ const STEP_ESC = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '
 const WORD_RE = /[A-Za-zÄÖÜäöüß]+/g;
 function stemWord(w) {
   let s = w.toLowerCase().replace(/ä/g, 'a').replace(/ö/g, 'o').replace(/ü/g, 'u').replace(/ß/g, 'ss');
+  if (s.length < 4) return s; // „ein“ ist kein „Ei“
   const m = s.match(/^(.+?)(ern|en|er|n|e|s)$/);
   if (m && m[1].length >= 2) s = m[1];
   return s;
@@ -339,32 +394,65 @@ function ingredientKeys(name) {
   const nouns = words.filter((w, i) => /^[A-ZÄÖÜ]/.test(w) && !(i < words.length - 1 && /(e|er|es|en)$/.test(w) && /^[A-ZÄÖÜ]/.test(words[i + 1]) && i === 0));
   return [...(nouns.length ? nouns : words)].reverse().map(stemWord).filter(k => k.length >= 2);
 }
-// Teiltreffer nur in eine Richtung: „Knoblauch“ im Text passt zu „Knoblauchzehen“, „Salzwasser“ aber nicht zu „Salz“
-const keyHits = (key, word, loose) => key === word || (loose && word.length >= 4 && key.startsWith(word) && key.length - word.length <= 5);
-export function stepWithAmounts(text, groups, factor = 1) {
+// Teiltreffer: „Knoblauch“ im Text passt zu „Knoblauchzehen“ (vorne), „Stärke“ zu „Speisestärke“ (hinten).
+// Teiltreffer zählen nur, wenn das Wort nicht schon exakt zu einer anderen Zutat gehört („Zucker“ ≠ „Vanillezucker“).
+const keyHits = (key, word, loose) => key === word || (loose && word.length >= 4 && key.length - word.length <= 6 && key.length > word.length &&
+  (key.startsWith(word) || (key.length - word.length >= 3 && key.endsWith(word))));
+// Gruppe aus der Überschrift: „Biskuitteig“, „Pudding“, „Creme“; „Außerdem“ & Co. sind keine Bestandteile
+const GENERIC_GROUP = /^(außerdem|ausserdem|sonstiges|zusätzlich|extra|zum (servieren|garnieren|bestreuen|dekorieren)|deko|dekoration|optional)/i;
+const groupKeys = g => GENERIC_GROUP.test(g?.name || '') ? [] : ingredientKeys(g?.name || '').concat((String(g?.name || '').match(WORD_RE) || []).map(stemWord)).filter((k, i, a) => k.length >= 3 && a.indexOf(k) === i);
+const tokensOf = src => [...String(src || '').matchAll(WORD_RE)].map(m => ({ i: m.index, end: m.index + m[0].length, stem: stemWord(m[0]), next: src[m.index + m[0].length] || '' }));
+// Zu welchem Bestandteil gehört jeder Schritt? Erwähnung („Für den Biskuit …“) – sonst wie der Schritt davor.
+export function stepGroups(steps, groups) {
+  const keys = (groups || []).map(groupKeys);
+  if (keys.filter(k => k.length).length < 2) return (steps || []).map(() => -1);
+  let cur = -1;
+  return (steps || []).map(s => {
+    const toks = tokensOf(`${s.title || ''} ${s.text || ''}`);
+    let best = -1, at = Infinity;
+    keys.forEach((ks, gi) => ks.forEach(k => { const t = toks.findIndex(x => keyHits(k, x.stem, true)); if (t >= 0 && t < at) { at = t; best = gi; } }));
+    if (best >= 0) cur = best;
+    return cur;
+  });
+}
+export function stepWithAmounts(text, groups, factor = 1, ctx = -1) {
   const src = String(text || '');
-  const toks = [...src.matchAll(WORD_RE)].map(m => ({ i: m.index, end: m.index + m[0].length, stem: stemWord(m[0]) }));
-  const ingr = (groups || []).flatMap(g => g.items || []).map(line => {
+  const toks = tokensOf(src);
+  const named = (groups || []).filter(g => g.name).length > 1;
+  const ingr = (groups || []).flatMap((g, gi) => (g.items || []).map(line => {
     const p = scaleIngredient(line, factor);
-    return { amt: [p.amount, p.unit].filter(Boolean).join(' '), keys: ingredientKeys(p.name) };
-  }).filter(x => x.amt && x.keys.length);
-  const at = new Map(); // Token-Index → Mengen
-  for (const x of ingr) {
-    let hit = -1;
-    for (const loose of [false, true]) {
-      for (const k of x.keys) { hit = toks.findIndex(t => keyHits(k, t.stem, loose)); if (hit >= 0) break; }
-      if (hit >= 0) break;
+    return { gi, group: g.name || '', generic: !groupKeys(g).length, amt: [p.amount, p.unit].filter(Boolean).join(' '), keys: ingredientKeys(p.name) };
+  })).filter(x => x.keys.length);
+  const pick = (x, loose, taken) => {
+    for (const k of x.keys) { const h = toks.findIndex((t, ti) => !taken.has(ti) && keyHits(k, t.stem, loose)); if (h >= 0) return h; }
+    return -1;
+  };
+  const at = new Map(); // Token-Index → passende Zutaten
+  // Wörter, die exakt eine Zutat sind („Äpfel“), bekommen nie eine andere per Teiltreffer („Apfelsaft“)
+  const allKeys = new Set(ingr.flatMap(x => x.keys));
+  const exact = new Set(toks.map((t, ti) => allKeys.has(t.stem) ? ti : -1).filter(ti => ti >= 0));
+  for (const x of ingr) { const h = pick(x, false, new Set()); if (h >= 0) { (at.get(h) || at.set(h, []).get(h)).push(x); x.done = true; } }
+  for (const x of ingr) { if (x.done) continue; const h = pick(x, true, exact); if (h >= 0) (at.get(h) || at.set(h, []).get(h)).push(x); }
+  const marks = [];
+  for (const [h, cands] of at) {
+    // „Apfel-“ in „Apfel- und Birnenstücke“ oder Menge steht schon davor („200 g Mehl“) → nichts ergänzen
+    if (toks[h].next === '-' || /\d\s*[A-Za-zäöü.]*\s*$/.test(src.slice(Math.max(0, toks[h].i - 12), toks[h].i))) continue;
+    let use = cands;
+    // Dieselbe Zutat in mehreren Bestandteilen: die des aktuellen Schritts nehmen
+    if (new Set(cands.map(c => c.gi)).size > 1) {
+      const inCtx = cands.filter(c => c.gi === ctx);
+      const generic = cands.filter(c => c.generic);
+      use = inCtx.length ? inCtx : generic.length ? generic : cands;
     }
-    if (hit < 0) continue;
-    // Menge steht schon direkt davor („200 g Mehl“) → nichts ergänzen
-    if (/\d\s*[A-Za-zäöü.]*\s*$/.test(src.slice(Math.max(0, toks[hit].i - 12), toks[hit].i))) continue;
-    const list = at.get(hit) || [];
-    if (!list.includes(x.amt)) list.push(x.amt);
-    at.set(hit, list);
+    use = use.filter(c => c.amt);
+    if (!use.length) continue;
+    const label = new Set(use.map(c => c.gi)).size > 1 && named;
+    const txt = [...new Set(use.map(c => label && c.group ? `${c.amt} ${c.group}` : c.amt))].join(label ? ' · ' : ' + ');
+    marks.push([h, txt]);
   }
   let out = '', pos = 0;
-  [...at.keys()].sort((a, b) => a - b).forEach(h => {
-    out += STEP_ESC(src.slice(pos, toks[h].end)) + ` <span class="cook-amt">${STEP_ESC(at.get(h).join(' + '))}</span>`;
+  marks.sort((a, b) => a[0] - b[0]).forEach(([h, txt]) => {
+    out += STEP_ESC(src.slice(pos, toks[h].end)) + ` <span class="cook-amt">${STEP_ESC(txt)}</span>`;
     pos = toks[h].end;
   });
   return out + STEP_ESC(src.slice(pos));

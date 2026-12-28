@@ -4,7 +4,7 @@ import { parseCents, fmtEur, centsInput, myPartFor, mergeExpenses, balances, set
 import { FLOW, CYCLE_COMPLAINTS, MEAL_COMPLAINTS, MEALS, normDay, hasEntry, PHASES, keyOf, parseKey, addDays, diffDays, todayKey, cycleInfo, dayStatus, analyze, rangeOf, buildXlsx, buildPdf, buildDoctorPdf, mealSuggestions, trainingByPhase, symptomMeal, symptomTime } from './diary.js';
 import { GOALS, LEVELS, WEEKDAYS, generatePlan, recommend, exerciseTargets, fmtKg, e1rm, exerciseById, plateau } from './coach.js';
 import * as db from './store.js';
-import { newRecipe, parseImport, parsePdf, scaleIngredient, baseServings, normalizeRecipe, groupsToText, textToGroups, stepsToText, textToSteps, shrinkImage as shrinkRecipeImage, buildRecipePdf, pdfFileName, recipeMinutes, recipeDiet, recipeHas, DIETS, AVOID, favList, stepWithAmounts } from './recipes.js';
+import { newRecipe, parseImport, parsePdf, scaleIngredient, baseServings, normalizeRecipe, groupsToText, textToGroups, stepsToText, textToSteps, shrinkImage as shrinkRecipeImage, buildRecipePdf, pdfFileName, recipeMinutes, recipeDiet, recipeHas, DIETS, AVOID, favList, stepWithAmounts, stepGroups, groupsFromOutline } from './recipes.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
@@ -2252,6 +2252,7 @@ function renderRezepte() {
   const af = activeFilters();
   view.innerHTML = `${topBar('Rezepte', `${list.length} ${list.length === 1 ? 'Rezept' : 'Rezepte'}${partner ? ` · gemeinsam mit ${esc(partner)}` : ''}`)}
     ${recipeSeg('list')}
+    ${regroupBanner()}
     ${recipeErr && RECIPE_ERR[recipeErr] && recipeErr !== 'offline' ? `<div class="info-box" style="margin-bottom:12px">${esc(RECIPE_ERR[recipeErr])}</div>` : ''}
     <div class="row" style="gap:8px;margin-bottom:10px">
       <input id="rq" class="input" style="flex:1;min-width:0" type="search" placeholder="Rezept oder Zutat suchen" value="${esc(recipeQuery)}" autocomplete="off">
@@ -2263,7 +2264,7 @@ function renderRezepte() {
     <div class="stack" id="rlist">${shown.map(recipeCardHtml).join('') || (list.length
       ? '<p class="muted small" style="text-align:center;padding:24px 0">Nichts gefunden.</p>'
       : `<div class="empty"><div class="r-empty-ic">${RICON.book}</div><h2 class="h-display h-lg">Eure Rezeptsammlung</h2><p class="muted">Füge Links von Rezeptseiten ein – die App macht daraus ein Rezept im einheitlichen Layout. Eigene PDFs kannst du direkt hochladen.</p><button class="btn btn-lime" id="radd2">${ICON.plus} Erstes Rezept hinzufügen</button></div>`)}</div>`;
-  bindTop(); bindRecipeSeg();
+  bindTop(); bindRecipeSeg(); bindRegroup();
   const rq = $('#rq');
   rq.oninput = () => { recipeQuery = rq.value; const pos = rq.selectionStart; renderRezepte(); const n = $('#rq'); n.focus(); n.setSelectionRange(pos, pos); };
   $$('[data-rc]').forEach(b => b.onclick = () => { recipeFilter = b.dataset.rc; renderRezepte(); });
@@ -2273,6 +2274,49 @@ function renderRezepte() {
   $$('[data-rid]').forEach(b => b.onclick = () => recipeSheet(b.dataset.rid));
   $$('[data-rimg]').forEach(async el => { try { const u = await db.recipeFileUrl(el.dataset.rimg); if (u) el.style.backgroundImage = `url("${u}")`; } catch { /* Platzhalter bleibt */ } });
   if (!loadRecipes.at && !recipeLoading) loadRecipes().then(() => { if (route.last === 'rezepte' && !document.activeElement?.matches('#rq')) renderRezepte(); });
+}
+
+// ---------- Zutaten-Gruppen für schon importierte Rezepte nachladen ----------
+// Betrifft Rezepte von Webseiten, deren Zutaten noch in einer einzigen Liste ohne Überschrift stehen.
+// Die Seite wird erneut gelesen; die vorhandenen Zutaten (auch selbst geänderte) werden nur in Gruppen sortiert.
+let regroupRun = null;
+const regroupTodo = () => allRecipes().filter(r => r.kind !== 'pdf' && r.source?.url && !r.grpChecked && (r.groups || []).length === 1 && !r.groups[0].name && r.groups[0].items.length >= 3);
+function regroupBanner() {
+  if (!db.cloudEnabled) return '';
+  if (regroupRun) return `<div class="info-box regroup" id="rgBox"><b>Zutaten-Gruppen werden geladen …</b><span class="small muted" style="display:block" id="rgTxt">${esc(regroupRun.txt || '')}</span></div>`;
+  const n = regroupTodo().length;
+  if (!n || db.setting('regroupHide')) return '';
+  return `<div class="info-box regroup" id="rgBox"><b>Zutaten nach Bestandteilen sortieren</b>
+    <span class="small muted" style="display:block;margin:2px 0 10px">Viele Rezeptseiten teilen die Zutaten auf, z. B. „Für den Teig“ und „Für die Creme“. Für ${n} ${n === 1 ? 'importiertes Rezept' : 'importierte Rezepte'} kann die App das jetzt nachholen. Dann stimmen auch die Mengen im Kochmodus pro Schritt.</span>
+    <div class="row" style="gap:8px"><button class="btn btn-sm btn-lime" id="rgGo">Jetzt nachholen</button><button class="btn btn-sm btn-ghost" id="rgHide">Nicht jetzt</button></div></div>`;
+}
+function bindRegroup() {
+  $('#rgHide')?.addEventListener('click', () => { db.setSetting('regroupHide', true); renderRezepte(); });
+  $('#rgGo')?.addEventListener('click', async () => {
+    const todo = regroupTodo(); regroupRun = { txt: '' };
+    let done = 0, grouped = 0, err = null;
+    const show = txt => { regroupRun.txt = txt; const el = $('#rgTxt'); if (el) el.textContent = txt; };
+    renderRezepte();
+    for (const raw of todo) {
+      show(`${done + 1} von ${todo.length}: ${raw.title || 'Rezept'}`);
+      try {
+        const res = await db.importRecipeUrl(raw.source.url);
+        if (res.outline == null) { err = 'old_fn'; break; }
+        const groups = groupsFromOutline(raw.groups[0].items, res.outline);
+        upsertLocal(await db.saveRecipe({ ...raw, ...(groups ? { groups } : {}), grpChecked: true }));
+        if (groups) grouped++;
+      } catch (e) {
+        if (['setup', 'setup_fn', 'offline', 'local', 'auth'].includes(e.message)) { err = e.message; break; }
+        // Seite nicht erreichbar: beim nächsten Mal erneut versuchen
+      }
+      done++;
+    }
+    regroupRun = null;
+    if (route.last === 'rezepte') renderRezepte();
+    if (err === 'old_fn') toast('Bitte zuerst die Import-Funktion „rezept-import“ in Supabase aktualisieren');
+    else if (err) toast(recipeErrText({ message: err }));
+    else toast(grouped ? `${grouped} ${grouped === 1 ? 'Rezept' : 'Rezepte'} nach Bestandteilen sortiert` : 'Bei keinem Rezept wurden Bestandteile gefunden');
+  });
 }
 
 // ---------- Essensplan für die Woche (im Reiter Rezepte) ----------
@@ -2713,6 +2757,7 @@ function cookMode(r, factor = 1) {
     ...r.steps.map((s, i) => ({ kind: 'step', i, s })),
     ...(r.remark || r.tip ? [{ kind: 'end' }] : []),
   ];
+  const ctxs = stepGroups(r.steps, r.groups);
   let cur = 0, timer = null;
   const el = document.createElement('div');
   el.className = 'cook'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', `Kochmodus: ${r.title}`);
@@ -2722,8 +2767,8 @@ function cookMode(r, factor = 1) {
     if (sl.kind === 'ingr') return `<p class="cook-eyebrow">Zutaten${factor !== 1 ? ' · umgerechnet' : ''}</p><h2 class="cook-title">${esc(r.title)}</h2><div class="r-ingr cook-ingr">${ingrHtml(r, factor)}</div>`;
     if (sl.kind === 'end') return `<p class="cook-eyebrow">Zum Schluss</p>${r.remark ? `<div class="r-remark"><b>Anmerkung</b> · ${esc(r.remark)}</div>` : ''}${r.tip ? `<div class="r-tip"><b>Kleiner Tipp</b> · ${esc(r.tip)}</div>` : ''}<p class="cook-done">Guten Appetit!</p>`;
     const m = minsIn(`${sl.s.title} ${sl.s.text}`);
-    return `<p class="cook-eyebrow">Schritt ${sl.i + 1} von ${r.steps.length}</p><div class="cook-no">${String(sl.i + 1).padStart(2, '0')}</div>
-      ${sl.s.title ? `<h2 class="cook-title">${esc(sl.s.title.replace(/[:.]$/, ''))}</h2>` : ''}<p class="cook-text">${stepWithAmounts(sl.s.text, r.groups, factor)}</p>
+    return `<p class="cook-eyebrow">Schritt ${sl.i + 1} von ${r.steps.length}${ctxs[sl.i] >= 0 && r.groups[ctxs[sl.i]]?.name ? ` · ${esc(r.groups[ctxs[sl.i]].name)}` : ''}</p><div class="cook-no">${String(sl.i + 1).padStart(2, '0')}</div>
+      ${sl.s.title ? `<h2 class="cook-title">${esc(sl.s.title.replace(/[:.]$/, ''))}</h2>` : ''}<p class="cook-text">${stepWithAmounts(sl.s.text, r.groups, factor, ctxs[sl.i])}</p>
       ${m ? `<button class="cook-timer" data-min="${m}">${ICON.clock} <span>${m} Min. Timer</span></button>` : ''}`;
   };
   const stopTimer = () => { clearInterval(timer); timer = null; };

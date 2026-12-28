@@ -795,3 +795,4 @@ body.cooking { overflow: hidden; }
 .fp-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-top: 10px; }
 .fp-foot .link-btn { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; flex: none; }
 .fp-foot .link-btn .ico { width: 15px; height: 15px; }
+.info-box.regroup { margin-bottom: 12px; }
