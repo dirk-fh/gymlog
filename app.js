@@ -16,6 +16,7 @@ const ICON = {
   check: '<svg class="ico" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
   plus: '<svg class="ico" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
   x: '<svg class="ico" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  info: '<svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg>',
   play: '<svg class="ico" viewBox="0 0 24 24" style="fill:currentColor;stroke:none"><path d="M7 4.5v15l13-7.5z"/></svg>',
   search: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>',
   up: '<svg class="ico" viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg>',
@@ -88,8 +89,18 @@ function openSheet(html, onMount) {
   s.innerHTML = `<div class="sheet-body" role="dialog" aria-modal="true">${html}</div>`;
   s.hidden = false;
   document.body.style.overflow = 'hidden';
-  s.onclick = e => { if (e.target === s || e.target.closest('[data-close]')) closeSheet(); };
-  onMount?.($('.sheet-body', s));
+  // Schließen nur über X oder eigene Schaltflächen (data-close) – ein Tipp daneben schließt nichts,
+  // damit angefangene Eingaben nicht verloren gehen
+  s.onclick = e => { if (e.target.closest('[data-close]')) closeSheet(); };
+  const body = $('.sheet-body', s);
+  onMount?.(body);
+  // Jedes Fenster bekommt ein X oben rechts, auch wenn es selbst keins mitbringt (auch nach Neuzeichnen)
+  const ensureX = () => {
+    if (!body.isConnected || $('.icon-btn[data-close], .sheet-x', body)) return;
+    body.insertAdjacentHTML('afterbegin', `<button class="icon-btn sheet-x" data-close aria-label="Schließen">${ICON.x}</button>`);
+  };
+  ensureX();
+  new MutationObserver(ensureX).observe(body, { childList: true });
 }
 function closeSheet() {
   const s = $('#sheet'); s.hidden = true; s.innerHTML = ''; document.body.style.overflow = '';
@@ -332,7 +343,7 @@ function renderHome() {
     myplans: () => active || !myPlans().length ? '' : `<div class="section"><div class="section-head"><h2 class="h-display h-md">Meine Pläne</h2><a class="small muted" href="#/plan?eigene">Bearbeiten ›</a></div>
       <div class="myplan-row">${myPlans().map(mp => `<button class="myplan-card" data-mp="${mp.id}"><span class="thumbs">${mp.items.map(ex).filter(e => e && e.type !== 'cardio').slice(0, 3).map(e => img(e)).join('')}</span><b>${esc(mp.name)}</b><span class="small muted">${mp.items.length} Übungen</span><span class="mp-go">${ICON.play} Starten</span></button>`).join('')}</div></div>`,
     partner: () => `<div id="partnerSlot">${partnerCardsHtml()}</div>`,
-    recovery: () => `<div class="section"><div class="section-head"><h2 class="h-display h-md">Erholung</h2></div>${recoveryCard(!sessions.length)}</div>`,
+    recovery: () => `<div class="section"><div class="section-head"><h2 class="h-display h-md">Erholung</h2><button class="icon-btn info-btn" id="recInfo" aria-label="So wird die Erholung berechnet">${ICON.info}</button></div>${recoveryCard(!sessions.length)}</div>`,
     week: () => `<div class="section">
       <div class="section-head"><h2 class="h-display h-md">Diese Woche</h2><a class="small muted" href="#/plan?woche">Coach ›</a></div>
       <div class="week">${WEEKDAYS.map((d, i) => {
@@ -359,6 +370,7 @@ function renderHome() {
   $('#homeEdit').onclick = homeOrderSheet;
   $$('[data-sid]').forEach(b => b.onclick = () => sessionSheet(b.dataset.sid));
   bindRecovery(view);
+  $('#recInfo', view)?.addEventListener('click', recoveryInfoSheet);
   bindBackupCard();
   bindPartnerCard(view); refreshPartner();
   $('#outStart')?.addEventListener('click', () => outdoorSheet());
@@ -587,6 +599,28 @@ function recoveryCard(empty = false) {
       : '<p class="small muted" style="margin:0">Alle Muskeln sind erholt – freie Wahl.</p>'}
     <p class="tiny-hint" style="margin:0">Muskel antippen für passende Übungen. Richtwert aus Zeit seit dem Training und Belastung – hör auch auf deinen Körper.</p>
   </div>`;
+}
+// Erklärung der Berechnung (Info-Symbol im Abschnitt „Erholung“ auf Home)
+function recoveryInfoSheet() {
+  const byH = {};
+  for (const m of Object.values(MUSCLES)) (byH[m.h] ||= []).push(m.label);
+  const hRows = Object.keys(byH).sort((a, b) => a - b).map(h => `<tr><td><b>${h} h</b></td><td>${esc(byH[h].join(', '))}</td></tr>`).join('');
+  openSheet(`<div class="sheet-grip"></div>
+    <div class="row between" style="margin-bottom:10px"><h2 class="h-display h-lg" style="margin:0">So wird die Erholung berechnet</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    <p class="small muted" style="margin:0 0 14px">Ein Richtwert aus Zeit und Belastung – kein exakter Messwert.</p>
+    <div class="info-steps">
+      <div><span class="info-no">1</span><div><b>Welche Muskeln arbeiten</b><p>Jede Übung ist Muskeln zugeordnet: Hauptmuskeln zählen voll, Muskeln, die nur mithelfen, halb.</p></div></div>
+      <div><span class="info-no">2</span><div><b>Belastung</b><p>Pro Muskel: abgehakte Arbeitssätze × Gewichtung. Aufwärmsätze zählen nicht. Draußen zählt jede angefangene 20 Minuten wie ein Satz.</p></div></div>
+      <div><span class="info-no">3</span><div><b>Grund-Erholungszeit</b><p>Große Muskeln brauchen länger als kleine:</p>
+        <table class="info-table">${hRows}</table></div></div>
+      <div><span class="info-no">4</span><div><b>Anpassung an die Belastung</b><p>Wenig Sätze verkürzen die Zeit, viele verlängern sie:</p>
+        <table class="info-table"><tr><td>1–2 Sätze</td><td>× 0,6</td></tr><tr><td>3–4 Sätze</td><td>× 0,85</td></tr><tr><td>5–6 Sätze</td><td>× 1,0</td></tr><tr><td>7–9 Sätze</td><td>× 1,2</td></tr><tr><td>ab 10 Sätzen</td><td>× 1,35</td></tr></table></div></div>
+      <div><span class="info-no">5</span><div><b>Prozent erholt</b><p>Stunden seit dem Training ÷ angepasste Erholungszeit. Es zählen die Trainings der letzten 7 Tage, jeweils das, von dem sich der Muskel am wenigsten erholt hat.</p></div></div>
+    </div>
+    <div class="info-box" style="margin-top:14px"><b>Beispiel:</b> 4 Sätze Bankdrücken → Brust 48 h × 0,85 ≈ 41 h, nach einem Tag also rund 60 % erholt. Der Trizeps hilft nur mit (2 Sätze) → 36 h × 0,6 ≈ 22 h, am nächsten Tag wieder frisch.</div>
+    <p class="eyebrow section">Farben</p>
+    <div class="info-legend"><span><i class="rdot" style="background:var(--ok)"></i>ab 90 % erholt</span><span><i class="rdot" style="background:var(--warn)"></i>50–89 %</span><span><i class="rdot" style="background:var(--hot)"></i>unter 50 %</span></div>
+    <p class="tiny-hint" style="margin-top:14px">Nicht berücksichtigt werden Gewicht, Wiederholungen, Anstrengung, Schlaf und Muskelkater. Hör deshalb auch auf deinen Körper.</p>`);
 }
 function bindRecovery(root = document) {
   $$('.bodyfig .mus, [data-mus]', root).forEach(el => el.addEventListener('click', () => muscleSheet(el.dataset.m || el.dataset.mus)));
@@ -1293,7 +1327,7 @@ function templateSheet(id) {
     $('#tadd', body).onclick = () => exercisePicker(ids => { ids.forEach(exId => t.items.push({ exId })); db.setPlan(plan); renderPlan(); templateSheet(id); }, t.items.map(x => x.exId));
   };
   openSheet('', body => draw(body));
-  $('#sheet').onclick = e => { if (e.target.id === 'sheet' || e.target.closest('[data-close]')) { closeSheet(); renderPlan(); } };
+  $('#sheet').onclick = e => { if (e.target.closest('[data-close]')) { closeSheet(); renderPlan(); } };
 }
 
 // ---------- Fortschritt ----------
@@ -2342,7 +2376,7 @@ function renderRezepte() {
   if (recipeFilter === 'pfav' && !hasPartnerFav) recipeFilter = 'alle';
   const catOk = r => recipeFilter === 'alle' || (recipeFilter === 'fav' ? isMyFav(r) : recipeFilter === 'pfav' ? isPartnerFav(r) : mainCat(r) === recipeFilter);
   const shown = list.filter(r => catOk(r) && recipePass(r) && (!q || q.split(/\s+/).every(w => recipeText(r).includes(w))))
-    .sort((a, b) => (isMyFav(b) - isMyFav(a)) || (a.title || '').localeCompare(b.title || '', 'de'));
+    .sort((a, b) => (a.title || '').localeCompare(b.title || '', 'de'));
   const af = activeFilters();
   view.innerHTML = `${topBar('Rezepte', `${list.length} ${list.length === 1 ? 'Rezept' : 'Rezepte'}${partner ? ` · gemeinsam mit ${esc(partner)}` : ''}`)}
     ${recipeSeg('list')}

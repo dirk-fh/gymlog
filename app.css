@@ -804,3 +804,19 @@ body.cooking { overflow: hidden; }
 .toggle-row.conn-sub { margin-left: 18px; width: calc(100% - 18px); }
 .money-people { margin-bottom: 12px; }
 .money-people .chip { display: inline-flex; align-items: center; }
+
+/* Fenster: automatisches X, Info-Fenster Erholung */
+.sheet-body { position: relative; }
+.sheet-x { position: absolute; top: 12px; right: 12px; z-index: 2; }
+.section-head .info-btn { width: 32px; height: 32px; margin-left: auto; color: var(--text-2); }
+.section-head .info-btn .ico { width: 20px; height: 20px; }
+.info-steps { display: grid; gap: 14px; }
+.info-steps > div { display: flex; gap: 12px; align-items: flex-start; }
+.info-steps p { margin: 4px 0 0; font-size: 14px; color: var(--text-2); line-height: 1.45; }
+.info-no { flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 13px; background: rgba(var(--lime-rgb), .18); color: var(--lime); }
+.info-table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px; }
+.info-table td { padding: 6px 8px; border-top: 1px solid var(--line); vertical-align: top; }
+.info-table td:first-child { white-space: nowrap; width: 1%; }
+.info-legend { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 13px; }
+.info-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.info-legend .rdot { margin: 0; }
