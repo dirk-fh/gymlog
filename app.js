@@ -4,6 +4,7 @@ import { parseCents, fmtEur, centsInput, myPartFor, mergeExpenses, balances, set
 import { FLOW, CYCLE_COMPLAINTS, MEAL_COMPLAINTS, MEALS, normDay, hasEntry, PHASES, keyOf, parseKey, addDays, diffDays, todayKey, cycleInfo, dayStatus, analyze, rangeOf, buildXlsx, buildPdf, buildDoctorPdf, mealSuggestions, trainingByPhase, symptomMeal, symptomTime } from './diary.js';
 import { GOALS, LEVELS, WEEKDAYS, generatePlan, recommend, exerciseTargets, fmtKg, e1rm, exerciseById, plateau } from './coach.js';
 import * as db from './store.js';
+import { RUN_TYPES, RACE_DISTS, distLabel, fmtPace, fmtDur, parseDur, runZones, zoneTarget, thresholdPace, thresholdHr, predictSec, hrBounds, buildRunPlan, planWeeks, parseTrack, decodePoly, zoneSeconds } from './run.js';
 import { newRecipe, parseImport, parsePdf, scaleIngredient, baseServings, normalizeRecipe, groupsToText, textToGroups, stepsToText, textToSteps, shrinkImage as shrinkRecipeImage, buildRecipePdf, pdfFileName, recipeMinutes, recipeDiet, recipeHas, DIETS, AVOID, favList, stepWithAmounts, stepGroups, groupsFromOutline } from './recipes.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -31,6 +32,9 @@ const ICON = {
   cook: '<svg class="ico" viewBox="0 0 24 24"><path d="M4 11h16v2a7 7 0 0 1-7 7h-2a7 7 0 0 1-7-7zM8 7c0-1.5 1-1.5 1-3M12 7c0-1.5 1-1.5 1-3M16 7c0-1.5 1-1.5 1-3"/></svg>',
   lock: '<svg class="ico" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>',
   users: '<svg class="ico" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.8a3.5 3.5 0 0 1 0 6.4M18 14.5a6.5 6.5 0 0 1 3.5 5.5"/></svg>',
+  cal: '<svg class="ico" viewBox="0 0 24 24"><rect x="4" y="5.5" width="16" height="14.5" rx="2"/><path d="M4 10h16M8.5 3.5v4M15.5 3.5v4"/></svg>',
+  upload: '<svg class="ico" viewBox="0 0 24 24"><path d="M12 15V4M7.5 8.5L12 4l4.5 4.5M5 15v4h14v-4"/></svg>',
+  flag: '<svg class="ico" viewBox="0 0 24 24"><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></svg>',
 };
 
 let timers = [];
@@ -332,7 +336,7 @@ function renderHome() {
       ${plan ? `<button class="quick-card" id="otherTpl"><span class="qi">${ICON.list}</span><span class="qt">Andere Einheit</span><span class="qs">aus deinem Plan</span></button>`
              : `<a class="quick-card" href="#/uebungen"><span class="qi">${ICON.grid}</span><span class="qt">Übungen</span><span class="qs">Katalog ansehen</span></a>`}
     </div>
-    <button class="out-link" id="outStart"><span class="out-pics">${OUTDOOR.slice(0, 3).map(a => img(a)).join('')}</span><span><b>Training draußen eintragen</b><span class="small muted" style="display:block">Laufen, Radfahren, Schwimmen, Wandern</span></span><span class="muted">›</span></button>`;
+    <button class="out-link" id="outStart"><span class="out-pics">${OUTDOOR.slice(0, 3).map(a => img(a)).join('')}</span><span><b>Ausdauer eintragen</b><span class="small muted" style="display:block">Laufen, Rad, Schwimmen, Wandern · auch Garmin-Datei</span></span><span class="muted">›</span></button>`;
 
   const blocks = {
     hero: () => hero,
@@ -340,8 +344,9 @@ function renderHome() {
     cycle: () => db.setting('diary') ? cycleHomeCard() : '',
     meals: () => mealsEnabled() ? mealHomeCard() : '',
     foodplan: () => recipesEnabled() ? foodPlanHomeCard() : '',
+    trainplan: () => trainPlanHomeCard(),
     myplans: () => active || !myPlans().length ? '' : `<div class="section"><div class="section-head"><h2 class="h-display h-md">Meine Pläne</h2><a class="small muted" href="#/plan?eigene">Bearbeiten ›</a></div>
-      <div class="myplan-row">${myPlans().map(mp => `<button class="myplan-card" data-mp="${mp.id}"><span class="thumbs">${mp.items.map(ex).filter(e => e && e.type !== 'cardio').slice(0, 3).map(e => img(e)).join('')}</span><b>${esc(mp.name)}</b><span class="small muted">${mp.items.length} Übungen</span><span class="mp-go">${ICON.play} Starten</span></button>`).join('')}</div></div>`,
+      <div class="myplan-row">${myPlans().map(mp => `<button class="myplan-card" data-mp="${mp.id}"><span class="thumbs">${mpPics(mp).map(e => img(e)).join('')}</span><b>${esc(mp.name)}</b><span class="small muted">${esc(mpSummary(mp))}</span><span class="mp-go">${ICON.play} Starten</span></button>`).join('')}</div></div>`,
     partner: () => `<div id="partnerSlot">${partnerCardsHtml()}</div>`,
     recovery: () => `<div class="section"><div class="section-head"><h2 class="h-display h-md">Erholung</h2><button class="icon-btn info-btn" id="recInfo" aria-label="So wird die Erholung berechnet">${ICON.info}</button></div>${recoveryCard(!sessions.length)}</div>`,
     week: () => `<div class="section">
@@ -365,7 +370,7 @@ function renderHome() {
   view.innerHTML = `
     ${topBar(`${greet},<br><span class="lime">${esc(p.name)}</span>`, fmtDateLong(new Date()))}
     ${backupCard()}
-    ${homeOrder().filter(k => !hidden.includes(k)).map(k => blocks[k]()).join('\n')}
+    ${homeOrder().filter(k => !hidden.includes(k) || (k === 'hero' && active)).map(k => blocks[k]()).join('\n')}
     <button class="home-edit small muted" id="homeEdit">${ICON.edit} Home anpassen</button>`;
   $('#homeEdit').onclick = homeOrderSheet;
   $$('[data-sid]').forEach(b => b.onclick = () => sessionSheet(b.dataset.sid));
@@ -375,6 +380,7 @@ function renderHome() {
   bindPartnerCard(view); refreshPartner();
   $('#outStart')?.addEventListener('click', () => outdoorSheet());
   bindFoodPlanHome(view);
+  bindTrainPlan(view, renderHome);
   $$('[data-meal-go]').forEach(b => b.onclick = ev => { ev.preventDefault(); mealDay = null; mealTab = 'tag'; mealFocus = b.dataset.mealGo || null; go('essen'); });
   $$('[data-qf]').forEach(b => b.onclick = () => {
     const k = todayKey(); db.setDiaryDay(k, { ...db.diaryDay(k), period: b.dataset.qf || undefined });
@@ -393,14 +399,22 @@ function renderHome() {
 }
 
 // ---------- Eigene Pläne ----------
-// Frei zusammengestellte Pläne ohne festen Wochentag: man wählt spontan, worauf man Lust hat.
+// Frei zusammengestellte Pläne: spontan starten, an einzelnen Tagen oder wiederkehrend an Wochentagen (days) einplanen.
 const myPlans = () => db.setting('myPlans') || [];
 const saveMyPlans = list => db.setSetting('myPlans', list);
+// Ein Plan kann Kraftübungen (items) und Ausdauer-Blöcke (cardio: Lauf, Rad … mit Ziel) enthalten
+const mpGym = mp => (mp?.items || []).filter(id => ex(id));
+const mpCardio = mp => mp?.cardio || [];
+const mpSummary = mp => { const g = mpGym(mp).length; return [g ? `${g} ${g === 1 ? 'Übung' : 'Übungen'}` : '', ...mpCardio(mp).map(runShort)].filter(Boolean).join(' · ') || 'leer'; };
+const mpPics = mp => [...mpCardio(mp).map(r => ex(r.act)), ...mpGym(mp).map(ex).filter(e => e.type !== 'cardio')].filter(Boolean).slice(0, 3);
 function startMyPlan(id) {
   if (db.activeSession()) { go('training'); return; }
   const mp = myPlans().find(x => x.id === id); if (!mp) return;
-  db.saveSession({ id: db.uid(), date: new Date().toISOString(), templateId: null, myPlanId: id, entries: mp.items.filter(ex).map(newEntry), finished: false });
+  // Reiner Ausdauer-Plan: direkt eintragen bzw. Datei importieren
+  if (!mpGym(mp).length && mpCardio(mp).length) { closeSheet(); outdoorSheet(null, { act: mpCardio(mp)[0].act, spec: mpCardio(mp)[0] }); return; }
+  db.saveSession({ id: db.uid(), date: new Date().toISOString(), templateId: null, myPlanId: id, entries: mpGym(mp).map(newEntry), finished: false });
   go('training');
+  if (mpCardio(mp).length) toast(`${mpCardio(mp).map(runShort).join(', ')}: nach dem Lauf eintragen oder importieren`);
 }
 // Reiter „Training“: Fortschritt · Übungen · Meine Pläne · Coach (Wochenplan). Der zuletzt genutzte Bereich öffnet sich wieder.
 let planTab = null;
@@ -418,26 +432,34 @@ const bindPlanSeg = () => $$('[data-pt]').forEach(b => b.onclick = () => {
 function renderMyPlans() {
   const list = myPlans();
   view.innerHTML = `
-    ${topBar('Meine Pläne', 'Ohne festen Tag – du entscheidest spontan')}
+    ${topBar('Meine Pläne', 'Spontan starten oder fest einplanen')}
     ${planSeg('eigene')}
-    ${list.length ? '' : '<div class="info-box" style="margin-bottom:14px">Stell dir Pläne aus allen Übungen zusammen, z. B. „Oberkörper kurz“, „Beine & Po“ oder „Rücken-Tag“. Sie stehen auf Home bereit – du startest einfach den, auf den du heute Lust hast.</div>'}
+    ${runProgramCard()}
+    <div class="section-head" style="margin-top:6px"><h2 class="h-display h-md">Eigene Pläne</h2></div>
+    ${list.length ? '' : '<div class="info-box" style="margin-bottom:14px">Stell dir Pläne aus allen Übungen zusammen, z. B. „Oberkörper kurz“, „Beine & Po“ oder „Easy-Lauf + Gym“. Auch Läufe und Radtouren mit Ziel (km, Zone, Pace) gehören dazu. Sie stehen auf Home bereit und lassen sich wiederkehrend einplanen.</div>'}
     <div class="stack">${list.map(mp => `<div class="card myplan-item">
-      <div class="row between" style="gap:10px"><div style="min-width:0"><div class="h-display h-md">${esc(mp.name)}</div><div class="small muted ellipsis">${mp.items.map(id => esc(ex(id)?.name || '')).filter(Boolean).join(' · ')}</div></div><button class="icon-btn" data-mpedit="${mp.id}" aria-label="${esc(mp.name)} bearbeiten">${ICON.edit}</button></div>
-      <button class="btn btn-lime btn-block" data-mp="${mp.id}" style="margin-top:12px">${ICON.play} Starten</button></div>`).join('')}</div>
+      <div class="row between" style="gap:10px"><div style="min-width:0"><div class="h-display h-md">${esc(mp.name)}</div>${(mp.days || []).length ? `<div class="small lime">Jede Woche: ${esc(daysText(mp.days))}</div>` : ''}<div class="small muted ellipsis">${[...mpCardio(mp).map(runShort), ...mpGym(mp).map(id => ex(id)?.name || '')].filter(Boolean).map(esc).join(' · ')}</div></div><button class="icon-btn" data-mpedit="${mp.id}" aria-label="${esc(mp.name)} bearbeiten">${ICON.edit}</button></div>
+      <div class="row" style="gap:8px;margin-top:12px"><button class="btn btn-lime" data-mp="${mp.id}" style="flex:1">${ICON.play} Starten</button><button class="btn btn-ghost" data-mpplan="${mp.id}" style="flex:1">${ICON.plus} Einplanen</button></div></div>`).join('')}</div>
     <button class="btn btn-ghost btn-block section" id="mpnew">${ICON.plus} Neuer Plan</button>`;
   bindTop(); bindPlanSeg();
   $$('[data-mp]').forEach(b => b.onclick = () => startMyPlan(b.dataset.mp));
   $$('[data-mpedit]').forEach(b => b.onclick = () => myPlanEditor(list.find(x => x.id === b.dataset.mpedit)));
+  $$('[data-mpplan]').forEach(b => b.onclick = () => planMyPlanSheet(b.dataset.mpplan));
   $('#mpnew').onclick = () => myPlanEditor(null);
+  bindRunProgramCard(view);
 }
 
 function myPlanEditor(orig, draft = null) {
-  const d = draft || (orig ? { ...orig, items: [...orig.items] } : { id: db.uid(), name: '', items: [] });
+  const d = draft || (orig ? { ...orig, items: [...orig.items], cardio: [...mpCardio(orig)] } : { id: db.uid(), name: '', items: [], cardio: [] });
   const draw = body => {
     body.innerHTML = `<div class="sheet-grip"></div>
       <div class="row between" style="margin-bottom:12px"><h2 class="h-display h-lg" style="margin:0">${orig ? 'Plan bearbeiten' : 'Neuer Plan'}</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
-      <div class="field"><label for="mpname">Name</label><input id="mpname" class="input" maxlength="40" placeholder="z. B. Oberkörper kurz" value="${esc(d.name)}" autocomplete="off"></div>
-      <p class="eyebrow">Übungen</p>
+      <div class="field"><label for="mpname">Name</label><input id="mpname" class="input" maxlength="40" placeholder="z. B. Oberkörper kurz, Easy + Gym" value="${esc(d.name)}" autocomplete="off"></div>
+      <p class="eyebrow">Ausdauer</p>
+      ${d.cardio.map((r, i) => `<div class="tpl-item">${img(ex(r.act))}<div style="min-width:0"><b>${esc(runShort(r))}</b><div class="small muted ellipsis">${esc(runDetail(r))}</div></div>
+        <div class="row" style="gap:4px"><button class="icon-btn" data-cedit="${i}" aria-label="ändern">${ICON.edit}</button><button class="icon-btn" data-cdel="${i}" aria-label="entfernen" style="color:var(--hot)">${ICON.trash}</button></div></div>`).join('')}
+      <button class="btn btn-ghost btn-block" id="mpcardio" style="margin-top:4px">${ICON.plus} Lauf, Rad, Schwimmen … hinzufügen</button>
+      <p class="eyebrow section">Übungen</p>
       ${d.items.length ? d.items.map((id, i) => { const e = ex(id); return e ? `<div class="tpl-item">${img(e)}<div style="font-weight:600">${esc(e.name)}</div>
         <div class="row" style="gap:4px"><button class="icon-btn" data-up="${i}" aria-label="nach oben">${ICON.up}</button><button class="icon-btn" data-down="${i}" aria-label="nach unten">${ICON.down}</button><button class="icon-btn" data-del="${i}" aria-label="entfernen" style="color:var(--hot)">${ICON.trash}</button></div></div>` : ''; }).join('') : '<p class="small muted">Noch keine Übungen.</p>'}
       <button class="btn btn-ghost btn-block" id="mpadd" style="margin-top:8px">${ICON.plus} Übungen hinzufügen</button>
@@ -449,13 +471,18 @@ function myPlanEditor(orig, draft = null) {
     $$('[data-down]', body).forEach(b => b.onclick = () => { keepName(); const i = +b.dataset.down; if (i < d.items.length - 1) { [d.items[i + 1], d.items[i]] = [d.items[i], d.items[i + 1]]; draw(body); } });
     $$('[data-del]', body).forEach(b => b.onclick = () => { keepName(); d.items.splice(+b.dataset.del, 1); draw(body); });
     $('#mpadd', body).onclick = () => { keepName(); exercisePicker(ids => { d.items.push(...ids); myPlanEditor(orig, d); }, d.items); };
+    const back = () => myPlanEditor(orig, d);
+    $('#mpcardio', body).onclick = () => { keepName(); runSpecSheet(null, r => { d.cardio.push(r); back(); }, back); };
+    $$('[data-cedit]', body).forEach(b => b.onclick = () => { keepName(); const i = +b.dataset.cedit; runSpecSheet(d.cardio[i], r => { d.cardio[i] = r; back(); }, back); });
+    $$('[data-cdel]', body).forEach(b => b.onclick = () => { keepName(); d.cardio.splice(+b.dataset.cdel, 1); draw(body); });
     $('#mpsave', body).onclick = () => {
       keepName(); d.name = d.name.trim();
       if (!d.name) { $('#mperr', body).textContent = 'Gib dem Plan einen Namen.'; return; }
-      if (!d.items.length) { $('#mperr', body).textContent = 'Füge mindestens eine Übung hinzu.'; return; }
+      if (!d.items.length && !d.cardio.length) { $('#mperr', body).textContent = 'Füge mindestens eine Übung oder einen Lauf hinzu.'; return; }
       const list = myPlans().filter(x => x.id !== d.id);
       const i = myPlans().findIndex(x => x.id === d.id);
-      list.splice(i < 0 ? list.length : i, 0, { id: d.id, name: d.name, items: d.items });
+      const { cardio: _c, ...rest } = orig || {};
+      list.splice(i < 0 ? list.length : i, 0, { ...rest, id: d.id, name: d.name, items: d.items, ...(d.cardio.length ? { cardio: d.cardio } : {}) });
       saveMyPlans(list); closeSheet(); toast('Plan gespeichert'); setPlanTab('eigene');
       if (route.last === 'plan') renderPlan(); else if (route.last === 'home') renderHome();
     };
@@ -465,6 +492,718 @@ function myPlanEditor(orig, draft = null) {
     });
   };
   openSheet('', body => draw(body));
+}
+
+// ---------- Trainingsplan (Home-Karte, wie der Essensplan) ----------
+// Zwei Quellen: die Coach-Woche (wiederkehrend je Wochentag) und eingeplante Einträge mit Datum
+// (eigener Plan, Coach-Einheit, draußen oder freier Text) in der Einstellung „trainPlan“.
+const myTrainPlan = () => db.setting('trainPlan') || [];
+const saveTrainPlan = l => { const cut = addDays(todayKey(), -56); db.setSetting('trainPlan', l.filter(x => x.date >= cut)); };
+let trainWeek = 0;
+const dayIdxOf = k => (parseKey(k).getDay() + 6) % 7;
+function trainItemsOf(k) {
+  const plan = db.plan(), out = [];
+  const tk = plan?.week?.[dayIdxOf(k)];
+  const tp = myTrainPlan(), idx = dayIdxOf(k);
+  const skipped = ref => tp.some(x => x.date === k && x.skip === ref);
+  if (tk && plan.templates[tk] && !skipped(tk)) out.push({ id: `coach-${k}`, date: k, kind: 'tpl', ref: tk, coach: true });
+  // Eigene Pläne mit festen Wochentagen (wiederkehrend, wie beim Coach)
+  for (const mp of myPlans()) if ((mp.days || []).includes(idx) && !skipped(mp.id) && !tp.some(x => x.date === k && x.kind === 'my' && x.ref === mp.id && !x.skip))
+    out.push({ id: `my-${mp.id}-${k}`, date: k, kind: 'my', ref: mp.id, recurring: true });
+  // Wiederkehrende Termine (z. B. Fußballspiel), außer in einer eingetragenen Pause
+  for (const ev of trainEvents()) if ((ev.days || []).includes(idx) && !skipped(ev.id) && !(ev.pause?.from && k >= ev.pause.from && k <= (ev.pause.to || ev.pause.from)))
+    out.push({ id: `ev-${ev.id}-${k}`, date: k, kind: 'event', ref: ev.id, text: ev.text, hard: ev.hard, recurring: true });
+  for (const x of tp) if (x.date === k && !x.skip) out.push(x);
+  return out;
+}
+// Termine: Spiele, Kurse, Wettkämpfe anderer Sportarten – wiederkehrend (days) mit optionaler Pause
+const trainEvents = () => db.setting('trainEvents') || [];
+const saveTrainEvents = l => db.setSetting('trainEvents', l);
+const DAY_SHORT = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
+const daysText = days => (days || []).length === 7 ? 'täglich' : [...(days || [])].sort().map(d => DAY_SHORT[d]).join(', ');
+function trainItemInfo(x) {
+  const plan = db.plan();
+  if (x.kind === 'tpl') { const t = plan?.templates[x.ref]; return { title: t?.name || 'Coach-Einheit', sub: x.coach ? 'Coach' : 'Coach-Einheit', ids: t?.items.map(i => i.exId) || [], ok: !!t }; }
+  if (x.kind === 'my') { const mp = myPlans().find(p => p.id === x.ref); return { title: mp?.name || 'Gelöschter Plan', sub: mp ? `Mein Plan · ${mpSummary(mp)}` : 'Mein Plan', ids: mp ? [...mpCardio(mp).map(r => r.act), ...mpGym(mp)] : [], ok: !!mp }; }
+  if (x.kind === 'out') { const a = OUTDOOR.find(o => o.id === x.ref); return { title: a?.name || 'Draußen', sub: 'Ausdauer', ids: a ? [a.id] : [], ok: true }; }
+  if (x.kind === 'run') return { title: runShort(x.run), sub: runSub(x.run), ids: [x.run.act], ok: true };
+  if (x.kind === 'event') return { title: x.text || 'Termin', sub: x.recurring ? `Termin · jeden ${WEEKDAYS_LONG[dayIdxOf(x.date)]}` : 'Termin', ids: [], ok: false, event: true };
+  return { title: x.text || 'Training', sub: 'Frei', ids: [], ok: true };
+}
+// Erledigt, wenn an dem Tag ein passendes Training abgeschlossen wurde
+const outdoorOn = (k, act) => db.sessions().filter(s => s.finished && s.outdoor && keyOf(new Date(s.date)) === k && (!act || s.entries[0]?.exId === act));
+function trainDone(x) {
+  const day = db.sessions().filter(s => s.finished && keyOf(new Date(s.date)) === x.date);
+  if (x.kind === 'tpl') return day.some(s => s.templateId === x.ref);
+  if (x.kind === 'my') {
+    const mp = myPlans().find(p => p.id === x.ref); if (!mp) return day.some(s => s.myPlanId === x.ref);
+    return (!mpGym(mp).length || day.some(s => s.myPlanId === x.ref)) && mpCardio(mp).every(r => outdoorOn(x.date, r.act).length);
+  }
+  if (x.kind === 'out') return day.some(s => s.outdoor && s.entries[0]?.exId === x.ref);
+  if (x.kind === 'run') return outdoorOn(x.date, x.run.act).length > 0;
+  if (x.kind === 'event') return false;
+  return day.length > 0;
+}
+function trainRow(x, cls) {
+  const i = trainItemInfo(x), done = trainDone(x);
+  const pic = i.ids.map(ex).find(e => e && (e.outdoor || e.type !== 'cardio'));
+  // Heute: direkt starten, ohne erst den Eintrag zu öffnen
+  const canStart = x.date === todayKey() && i.ok && !done && !db.activeSession();
+  const cardio = x.kind === 'out' || x.kind === 'run' || (x.kind === 'my' && !mpGym(myPlans().find(p => p.id === x.ref)).length);
+  return `<div class="tp-line"><button class="${cls} ${done ? 'done' : ''} ${i.event ? 'tp-event' : ''}" data-tp="${esc(x.id)}" data-tpd="${x.date}">
+    <span class="tp-pic">${pic ? img(pic) : i.event ? ICON.cal : ICON.grid}</span><span class="ellipsis"><b>${esc(i.title)}</b><span class="small muted"> · ${esc(i.sub)}</span></span>
+    ${done ? `<span class="tp-done">${ICON.check}</span>` : ''}</button>
+    ${canStart ? `<button class="btn btn-lime tp-start" data-tps="${esc(x.id)}" data-tpd="${x.date}" aria-label="${cardio ? 'Eintragen' : 'Training starten'}: ${esc(i.title)}">${ICON.play}</button>` : ''}</div>`;
+}
+function startTrainItem(x) {
+  closeSheet();
+  if (x.kind === 'tpl') startSession(x.ref); else if (x.kind === 'my') startMyPlan(x.ref);
+  else if (x.kind === 'out') outdoorSheet(null, { act: x.ref });
+  else if (x.kind === 'run') outdoorSheet(null, { act: x.run.act, spec: x.run });
+  else if (x.kind !== 'event') startFree();
+}
+function trainPlanHomeCard() {
+  const t = todayKey(), tm = addDays(t, 1);
+  const weekEnd = addDays(weekStartOf(t), 6);
+  let later = 0; for (let k = addDays(t, 2); k <= weekEnd; k = addDays(k, 1)) later += trainItemsOf(k).length;
+  const dayBlock = (k, label) => {
+    const items = trainItemsOf(k);
+    return `<div class="fp-day"><div class="fp-dlabel"><b>${label}</b><span class="small muted">${parseKey(k).toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'numeric' })}</span></div>
+      <div class="fp-items">${items.length ? items.map(x => trainRow(x, 'fp-item tp-item')).join('') : `<button class="fp-empty" data-tp-add="${k}">${ICON.plus} ${k === t ? 'Ruhetag' : 'nichts geplant'}</button>`}</div></div>`;
+  };
+  return `<div class="section"><div class="section-head"><h2 class="h-display h-md">Trainingsplan</h2><button class="small muted link-btn" id="tpWeek">Woche ›</button></div>
+    <div class="card fp-card">${dayBlock(t, 'Heute')}${dayBlock(tm, 'Morgen')}
+      <div class="fp-foot"><span class="small muted">${later ? `Diese Woche noch ${later} ${later === 1 ? 'Einheit' : 'Einheiten'}` : 'Sonst ist diese Woche nichts geplant'}</span>
+        <button class="small lime link-btn" data-tp-add="${trainItemsOf(t).length && !trainItemsOf(tm).length ? tm : t}">${ICON.plus} Einplanen</button></div>
+    </div></div>`;
+}
+function bindTrainPlan(root, redraw) {
+  $('#tpWeek', root)?.addEventListener('click', () => trainWeekSheet());
+  $$('[data-tp-add]', root).forEach(b => b.onclick = () => trainEntrySheet({ date: b.dataset.tpAdd }, redraw));
+  $$('[data-tp]', root).forEach(b => b.onclick = () => {
+    const x = trainItemsOf(b.dataset.tpd).find(i => i.id === b.dataset.tp); if (x) trainItemSheet(x, redraw);
+  });
+  $$('[data-tps]', root).forEach(b => b.onclick = () => {
+    const x = trainItemsOf(b.dataset.tpd).find(i => i.id === b.dataset.tps); if (x) startTrainItem(x);
+  });
+}
+// Ein Eintrag: starten (heute), eintragen/importieren, verschieben, entfernen
+function trainItemSheet(x, redraw) {
+  const i = trainItemInfo(x), isToday = x.date === todayKey(), done = trainDone(x);
+  const when = parseKey(x.date).toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long' });
+  const mp = x.kind === 'my' ? myPlans().find(p => p.id === x.ref) : null;
+  const ev = x.kind === 'event' && x.recurring ? trainEvents().find(e => e.id === x.ref) : null;
+  const canAct = isToday || x.date < todayKey();
+  const runs = x.kind === 'run' ? [x.run] : mp ? mpCardio(mp) : [];
+  const gymIds = x.kind === 'my' ? mpGym(mp) : x.kind === 'tpl' ? i.ids : [];
+  const actual = r => outdoorOn(x.date, r.act)[0];
+  const gymStart = (x.kind === 'tpl' || x.kind === 'text' || (x.kind === 'my' && gymIds.length)) && i.ok && canAct;
+  openSheet(`<div class="sheet-grip"></div>
+    <div class="row between" style="margin-bottom:6px"><p class="eyebrow" style="margin:0">${esc(x.ph || i.sub)} · ${when}</p><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    <h2 class="h-display h-lg" style="margin:0 0 10px">${esc(x.kind === 'run' ? (RUN_TYPES[x.run.type]?.label || i.title) : i.title)}</h2>
+    ${runs.map((r, n) => { const a = actual(r); return `<div class="card run-card">${runSpecHtml(r)}
+      ${a ? runCompareHtml(r, a) : canAct ? `<div class="row" style="gap:8px;margin-top:12px"><button class="btn btn-lime" data-rlog="${n}" style="flex:1">${ICON.check} Eintragen</button><button class="btn btn-ghost" data-rimp="${n}" style="flex:1">${ICON.upload} Garmin-Datei</button></div>` : ''}
+      ${a ? `<button class="btn btn-ghost btn-block" data-ropen="${a.id}" style="margin-top:10px">Einheit ansehen</button>` : ''}</div>`; }).join('')}
+    ${gymIds.length ? `${runs.length ? '<p class="eyebrow" style="margin-top:14px">Krafttraining</p>' : ''}<ul class="mini-list" style="margin:0 0 14px">${gymIds.map(id => `<li>${esc(ex(id)?.name || id)}</li>`).join('')}</ul>` : ''}
+    ${done && !runs.length ? '<div class="info-box" style="margin-bottom:12px">Erledigt ✓</div>' : ''}
+    ${x.kind === 'out' && canAct && !done ? `<button class="btn btn-lime btn-block" id="tiStart">${ICON.check} Eintragen</button>` : ''}
+    ${gymStart ? `<button class="btn btn-lime btn-block" id="tiStart">${ICON.play} ${done ? 'Nochmal trainieren' : runs.length ? 'Krafttraining starten' : 'Training starten'}</button>` : ''}
+    ${x.kind === 'event' ? `<p class="small muted" style="margin:0 0 6px">${x.hard ? 'Zählt als harte Belastung – der Laufplan hält den Tag davor bewusst locker.' : 'Steht als Termin in deinem Trainingsplan.'}</p>` : ''}
+    ${x.kind === 'run' ? `<button class="btn btn-ghost btn-block" id="tiEdit" style="margin-top:8px">${ICON.edit} Einheit ändern</button>` : ''}
+    ${x.coach ? `<p class="tiny-hint" style="margin-top:12px">Kommt aus deiner Coach-Woche (jeden ${WEEKDAYS_LONG[dayIdxOf(x.date)]}). Du kannst sie für diesen Tag auslassen; die Woche selbst änderst du im Coach.</p>
+      <button class="btn btn-ghost btn-block" id="tiSkip" style="margin-top:8px">Nur an diesem Tag auslassen</button>`
+      : ev ? `<p class="tiny-hint" style="margin-top:12px">Jede Woche: ${esc(daysText(ev.days))}${ev.pause?.from ? ` · Pause ${fmtKey(ev.pause.from)} – ${fmtKey(ev.pause.to || ev.pause.from)}` : ''}.</p>
+      <button class="btn btn-ghost btn-block" id="tiSkip" style="margin-top:8px">Nur an diesem Tag auslassen</button>
+      <button class="btn btn-ghost btn-block" id="tiEv" style="margin-top:8px">Termin ändern</button>`
+      : x.recurring ? `<p class="tiny-hint" style="margin-top:12px">Wiederkehrend: ${esc(daysText(mp?.days))}. Du kannst den Plan für diesen Tag auslassen oder die Wochentage ändern.</p>
+      <button class="btn btn-ghost btn-block" id="tiSkip" style="margin-top:8px">Nur an diesem Tag auslassen</button>
+      <button class="btn btn-ghost btn-block" id="tiPlan" style="margin-top:8px">Wochentage ändern</button>`
+      : `<div class="field" style="margin-top:14px"><label for="tiDate">Verschieben auf</label><input id="tiDate" class="input" type="date" value="${x.date}"></div>
+      <button class="btn btn-block btn-danger" id="tiDel" style="background:transparent;margin-top:4px">Aus dem Plan entfernen</button>`}`, body => {
+    const after = msg => { closeSheet(); if (msg) toast(msg); redraw?.(); };
+    $('#tiStart', body)?.addEventListener('click', () => startTrainItem(x));
+    $('#tiPlan', body)?.addEventListener('click', () => planMyPlanSheet(x.ref));
+    $('#tiEv', body)?.addEventListener('click', () => eventSheet(ev, redraw));
+    $('#tiSkip', body)?.addEventListener('click', () => { saveTrainPlan([...myTrainPlan(), { id: db.uid(), date: x.date, skip: x.ref }]); after('Für diesen Tag ausgelassen'); });
+    $('#tiDate', body)?.addEventListener('change', e => { const d = e.target.value; if (!d) return; saveTrainPlan(myTrainPlan().map(y => y.id === x.id ? { ...y, date: d } : y)); after('Verschoben'); });
+    $('#tiDel', body)?.addEventListener('click', () => { saveTrainPlan(myTrainPlan().filter(y => y.id !== x.id)); after('Aus dem Plan entfernt'); });
+    $('#tiEdit', body)?.addEventListener('click', () => runSpecSheet(x.run, r => {
+      saveTrainPlan(myTrainPlan().map(y => y.id === x.id ? { ...y, run: r } : y)); after('Einheit geändert');
+    }, () => trainItemSheet(x, redraw)));
+    $$('[data-rlog]', body).forEach(b => b.onclick = () => { const r = runs[+b.dataset.rlog]; closeSheet(); outdoorSheet(null, { act: r.act, spec: r, date: x.date }); });
+    $$('[data-rimp]', body).forEach(b => b.onclick = () => pickTrackFiles({ spec: runs[+b.dataset.rimp] }));
+    $$('[data-ropen]', body).forEach(b => b.onclick = () => sessionSheet(b.dataset.ropen));
+  });
+}
+// Einplanen: eigener Plan, Coach-Einheit, Lauf-/Ausdauereinheit, Termin oder freier Eintrag
+function trainEntrySheet(orig, redraw) {
+  let date = orig.date || todayKey();
+  const plan = db.plan();
+  const opts = [
+    ...myPlans().map(mp => ({ kind: 'my', ref: mp.id, title: mp.name, sub: `Mein Plan · ${mpSummary(mp)}` })),
+    ...(plan ? Object.values(plan.templates).map(t => ({ kind: 'tpl', ref: t.id, title: t.name, sub: `Coach · ${t.items.length} Übungen` })) : []),
+  ];
+  const back = () => trainEntrySheet({ date }, redraw);
+  openSheet(`<div class="sheet-grip"></div>
+    <div class="row between" style="margin-bottom:12px"><h2 class="h-display h-lg" style="margin:0">Training einplanen</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    <div class="field"><label for="teDate">Tag</label><input id="teDate" class="input" type="date" value="${date}"></div>
+    <p class="eyebrow">Ausdauer & Termine</p>
+    <div class="stack">
+      <button class="toggle-row" id="teRun"><span class="row" style="gap:10px">${img(ex('laufen'))}<span><b>Lauf- oder Ausdauereinheit</b><span class="small muted" style="display:block">Art, Strecke, Pulszone und Pace festlegen</span></span></span><span class="lime">${ICON.plus}</span></button>
+      <button class="toggle-row" id="teEvent"><span class="row" style="gap:10px"><span class="tp-pic">${ICON.cal}</span><span><b>Termin</b><span class="small muted" style="display:block">z. B. Fußballspiel, Kurs, Wettkampf – auch jede Woche</span></span></span><span class="lime">${ICON.plus}</span></button>
+    </div>
+    ${opts.length ? `<p class="eyebrow section">Pläne</p><div class="stack">${opts.map((o, i) => `<button class="toggle-row" data-te="${i}"><span><b>${esc(o.title)}</b><span class="small muted" style="display:block">${esc(o.sub)}</span></span><span class="lime">${ICON.plus}</span></button>`).join('')}</div>` : ''}
+    ${!myPlans().length ? '<p class="tiny-hint">Eigene Pläne legst du unter Training → Meine Pläne an.</p>' : ''}
+    <p class="eyebrow section">Oder eigener Eintrag</p>
+    <div class="row" style="gap:8px"><input id="teText" class="input" style="flex:1" maxlength="60" placeholder="z. B. Yoga, Mobility" autocomplete="off"><button class="btn btn-lime" id="teAdd">${ICON.plus}</button></div>`, body => {
+    $('#teDate', body).onchange = e => { date = e.target.value || date; };
+    const add = entry => {
+      const list = myTrainPlan().filter(y => !(y.date === date && y.skip && y.skip === entry.ref));
+      saveTrainPlan([...list, { id: db.uid(), date, ...entry }]);
+      closeSheet(); toast(`Eingeplant für ${date === todayKey() ? 'heute' : date === addDays(todayKey(), 1) ? 'morgen' : parseKey(date).toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'numeric' })}`); redraw?.();
+    };
+    $$('[data-te]', body).forEach(b => b.onclick = () => { const o = opts[+b.dataset.te]; add({ kind: o.kind, ref: o.ref }); });
+    $('#teRun', body).onclick = () => runSpecSheet(null, r => add({ kind: 'run', run: r }), back);
+    $('#teEvent', body).onclick = () => eventSheet({ date }, redraw);
+    $('#teAdd', body).onclick = () => { const text = $('#teText', body).value.trim(); if (!text) { $('#teText', body).focus(); return; } add({ kind: 'text', text }); };
+  });
+}
+// Einen eigenen Plan einplanen: wiederkehrend an festen Wochentagen (wie beim Coach) und/oder an einzelnen Tagen
+function planMyPlanSheet(id) {
+  const mp = myPlans().find(p => p.id === id); if (!mp) return;
+  const t = todayKey(), days = Array.from({ length: 14 }, (_, i) => addDays(t, i));
+  const has = k => myTrainPlan().some(x => x.date === k && x.kind === 'my' && x.ref === id && !x.skip);
+  const sel = new Set(days.filter(has));
+  const wd = new Set(mp.days || []);
+  openSheet(`<div class="sheet-grip"></div>
+    <div class="row between" style="margin-bottom:12px"><h2 class="h-display h-lg" style="margin:0">${esc(mp.name)} einplanen</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    <p class="eyebrow">Jede Woche</p>
+    <p class="small muted" style="margin:-4px 0 10px">Wie beim Coach: Der Plan steht an diesen Wochentagen automatisch im Trainingsplan.</p>
+    <div class="tp-days tp-wd">${DAY_SHORT.map((d, i) => `<button class="chip ${wd.has(i) ? 'on' : ''}" data-tpwd="${i}" aria-pressed="${wd.has(i)}"><b>${d}</b></button>`).join('')}</div>
+    <p class="eyebrow section">Zusätzlich an einzelnen Tagen</p>
+    <div class="tp-days">${days.map(k => { const d = parseKey(k); return `<button class="chip ${sel.has(k) ? 'on' : ''}" data-tpday="${k}"><span>${DAY_SHORT[dayIdxOf(k)]}</span><b>${d.getDate()}.</b></button>`; }).join('')}</div>
+    <p class="tiny-hint">Einzelne Tage sind für Ausnahmen gedacht, z. B. wenn du den Plan diese Woche einmal extra machen willst.</p>
+    <button class="btn btn-lime btn-block section" id="tpSave">Speichern</button>`, body => {
+    $$('[data-tpwd]', body).forEach(b => b.onclick = () => { const i = +b.dataset.tpwd; if (wd.has(i)) wd.delete(i); else wd.add(i); b.classList.toggle('on', wd.has(i)); b.setAttribute('aria-pressed', wd.has(i)); });
+    $$('[data-tpday]', body).forEach(b => b.onclick = () => { const k = b.dataset.tpday; if (sel.has(k)) sel.delete(k); else sel.add(k); b.classList.toggle('on', sel.has(k)); });
+    $('#tpSave', body).onclick = () => {
+      saveMyPlans(myPlans().map(p => p.id === id ? { ...p, days: [...wd].sort() } : p));
+      const keep = myTrainPlan().filter(x => !(x.kind === 'my' && x.ref === id && !x.skip && x.date >= t && !sel.has(x.date)));
+      const add = [...sel].filter(k => !keep.some(x => x.date === k && x.kind === 'my' && x.ref === id && !x.skip)).map(k => ({ id: db.uid(), date: k, kind: 'my', ref: id }));
+      saveTrainPlan([...keep, ...add]); closeSheet();
+      toast(wd.size ? `Jede Woche: ${daysText([...wd])}` : sel.size ? `An ${sel.size} ${sel.size === 1 ? 'Tag' : 'Tagen'} eingeplant` : 'Nicht mehr eingeplant');
+      if (route.last === 'plan') renderPlan(); else if (route.last === 'home') renderHome();
+    };
+  });
+}// Wochenübersicht als Fenster, mit Blättern
+function trainWeekSheet() {
+  const t = todayKey(), ws = addDays(weekStartOf(t), trainWeek * 7);
+  const days = Array.from({ length: 7 }, (_, i) => addDays(ws, i));
+  const dShort = k => parseKey(k).toLocaleDateString('de-DE', { day: 'numeric', month: 'numeric' });
+  const wTitle = trainWeek === 0 ? 'Diese Woche' : trainWeek === 1 ? 'Nächste Woche' : trainWeek === -1 ? 'Letzte Woche' : `KW ${isoWeekNo(ws)}`;
+  const count = days.reduce((a, k) => a + trainItemsOf(k).length, 0);
+  openSheet(`<div class="sheet-grip"></div>
+    <div class="row between" style="margin-bottom:10px"><h2 class="h-display h-lg" style="margin:0">Trainingsplan</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    <div class="mp-week">
+      <button class="icon-btn" id="twPrev" aria-label="Woche davor">‹</button>
+      <button class="mp-wtitle" id="twNow"><b>${wTitle}</b><span class="small muted">${dShort(ws)} – ${dShort(days[6])} · ${count ? `${count} ${count === 1 ? 'Einheit' : 'Einheiten'}` : 'noch leer'}</span></button>
+      <button class="icon-btn" id="twNext" aria-label="Woche danach">›</button>
+    </div>
+    <div class="stack">${days.map(k => {
+      const items = trainItemsOf(k), wd = parseKey(k).toLocaleDateString('de-DE', { weekday: 'long' });
+      return `<div class="card mp-day ${k === t ? 'today' : ''} ${k < t ? 'past' : ''}">
+        <div class="mp-dhead"><span><b>${wd}</b> <span class="small muted">${dShort(k)}</span>${k === t ? ' <span class="tag">Heute</span>' : ''}</span>
+          <button class="icon-btn mp-add" data-tp-add="${k}" aria-label="Training für ${wd} planen">${ICON.plus}</button></div>
+        ${items.map(x => trainRow(x, 'mp-item tp-item')).join('')}</div>`;
+    }).join('')}</div>
+    <p class="tiny-hint">Coach-Einheiten wiederholen sich jede Woche. Mit ＋ planst du eigene Pläne, Läufe mit Ziel oder Termine wie ein Fußballspiel ein.</p>`, body => {
+    $('#twPrev', body).onclick = () => { trainWeek--; trainWeekSheet(); };
+    $('#twNext', body).onclick = () => { trainWeek++; trainWeekSheet(); };
+    $('#twNow', body).onclick = () => { if (trainWeek) { trainWeek = 0; trainWeekSheet(); } };
+    bindTrainPlan(body, () => { if (route.last === 'home') renderHome(); trainWeekSheet(); });
+  });
+}
+
+// ---------- Ausdauer: Einheiten mit Ziel, Termine, Laufplan, Garmin-Import ----------
+// Eine Ausdauer-Einheit („run“) beschreibt, was geplant ist: { act, type, km, min, zone, pace [s/km von, bis], hr [von, bis], desc }.
+// Sie steht als Eintrag im Trainingsplan (kind: 'run') oder als Block in einem eigenen Plan (mp.cardio).
+const runProfile = () => db.setting('runProfile') || {};
+const runProgram = () => db.setting('runProgram') || null;
+const raceOf = pg => pg?.targetSec ? { km: pg.km, pace: Math.round(pg.targetSec / pg.km) } : null;
+const hasPace = act => act === 'laufen' || act === 'wandern';
+const runAmount = r => r.km ? `${fmtDec(r.km, 1)} km` : r.min ? `${r.min} min` : '';
+const runShort = r => {
+  const t = r.act === 'laufen' && r.type && r.type !== 'other' ? RUN_TYPES[r.type]?.label : ex(r.act)?.name || 'Ausdauer';
+  return [t, runAmount(r)].filter(Boolean).join(' · ');
+};
+const hrRange = h => !h ? '' : h[0] && h[1] ? `HF ${h[0]}–${h[1]}` : h[0] ? `HF ab ${h[0]}` : h[1] ? `HF bis ${h[1]}` : '';
+const paceRange = r => r.pace && hasPace(r.act) ? `${fmtPace(r.pace[0])}–${fmtPace(r.pace[1])}` : '';
+const zoneLabel = z => z === 'RT' ? 'Renntempo' : z || '';
+const runSub = r => [r.act !== 'laufen' && r.type && r.type !== 'other' ? RUN_TYPES[r.type]?.label : '', zoneLabel(r.zone), paceRange(r), hrRange(r.hr)].filter(Boolean).join(' · ') || 'Ausdauer';
+const runDetail = r => [runSub(r), r.desc].filter(Boolean).join(' · ');
+
+function runSpecHtml(r) {
+  const z = r.zone && r.zone !== 'RT' ? runZones(runProfile()).find(x => x.k === r.zone) : null;
+  const kv = [
+    r.km ? [fmtDec(r.km, 1), 'km'] : null, r.min ? [r.min, 'min'] : null,
+    paceRange(r) ? [paceRange(r), 'min/km'] : null, r.hr ? [hrRange(r.hr).replace('HF ', ''), 'bpm'] : null,
+  ].filter(Boolean);
+  return `<div class="run-spec"><div class="row" style="gap:10px">${img(ex(r.act))}<div style="min-width:0"><b>${esc(runShort(r))}</b>
+      <div class="small muted">${r.zone ? `<span class="zone-tag z-${esc(r.zone)}">${esc(r.zone === 'RT' ? 'RT' : r.zone)}</span> ${esc(r.zone === 'RT' ? 'Renntempo' : z?.name || '')}` : esc(ex(r.act)?.name || '')}</div></div></div>
+    ${kv.length ? `<div class="run-kv">${kv.map(([v, l]) => `<div><b>${esc(v)}</b><span>${l}</span></div>`).join('')}</div>` : ''}
+    ${r.desc ? `<p class="small" style="margin:10px 0 0">${esc(r.desc)}</p>` : ''}</div>`;
+}
+// Geplant vs. gemacht
+function runCompareHtml(r, s) {
+  const a = s.entries[0]?.sets[0] || {}, tr = s.track || {};
+  const sec = tr.sec || (a.min || 0) * 60, pace = a.km ? sec / a.km : null;
+  const rows = [];
+  if (r.km && a.km) rows.push([a.km >= r.km * 0.92, `Strecke ${fmtDec(a.km, 2)} km`, a.km >= r.km * 0.92 ? '' : `geplant ${fmtDec(r.km, 1)} km`]);
+  if (r.min && !r.km) rows.push([a.min >= r.min * 0.9, `Dauer ${a.min} min`, a.min >= r.min * 0.9 ? '' : `geplant ${r.min} min`]);
+  // Pace nur bei gleichmäßigen Läufen sinnvoll (bei Intervallen zählt der Schnitt nicht)
+  if (r.pace && pace && hasPace(r.act) && ['easy', 'long', 'recovery', 'race'].includes(r.type)) {
+    const ok = pace >= r.pace[0] - 8 && pace <= r.pace[1] + 8;
+    rows.push([ok, `Ø ${fmtPace(pace)} min/km`, ok ? '' : pace < r.pace[0] ? 'schneller als geplant' : 'langsamer als geplant']);
+  }
+  if (r.hr && tr.hrAvg && ['easy', 'long', 'recovery', 'race'].includes(r.type)) {
+    const ok = (!r.hr[0] || tr.hrAvg >= r.hr[0] - 3) && (!r.hr[1] || tr.hrAvg <= r.hr[1] + 3);
+    rows.push([ok, `Ø Puls ${tr.hrAvg}`, ok ? '' : r.hr[1] && tr.hrAvg > r.hr[1] ? 'über der Zone – nächstes Mal ruhiger' : 'unter der Zone']);
+  }
+  return `<div class="run-cmp"><p class="eyebrow" style="margin:12px 0 6px">${ICON.check} Erledigt · ${fmtDur(sec)}</p>
+    ${rows.map(([ok, t, h]) => `<div class="cmp-row ${ok ? 'ok' : 'off'}"><span>${ok ? '✓' : '!'}</span><b>${esc(t)}</b>${h ? `<span class="small muted">${esc(h)}</span>` : ''}</div>`).join('')}</div>`;
+}
+
+// Formular für eine Ausdauer-Einheit. onSave(run), onBack() zeichnet das vorige Fenster wieder.
+function runSpecSheet(orig, onSave, onBack) {
+  const P = runProfile(), race = raceOf(runProgram());
+  const r = { act: 'laufen', type: 'easy', zone: 'Z2', km: '', min: '', desc: '', ...(orig || {}) };
+  let paceTxt = r.pace ? r.pace.map(fmtPace) : ['', ''], hrTxt = r.hr ? r.hr.map(v => v ?? '') : ['', ''];
+  const fill = () => {
+    const t = zoneTarget(P, r.zone, race);
+    paceTxt = t.pace && hasPace(r.act) ? t.pace.map(fmtPace) : ['', ''];
+    hrTxt = t.hr ? t.hr.map(v => v ?? '') : ['', ''];
+  };
+  if (!orig) fill();
+  const zones = ['', 'Z1', 'Z2', 'Z3', 'Z4', 'Z5', ...(race || r.zone === 'RT' ? ['RT'] : [])];
+  const draw = body => {
+    body.innerHTML = `<div class="sheet-grip"></div>
+      <div class="row between" style="margin-bottom:12px"><h2 class="h-display h-lg" style="margin:0">${orig ? 'Einheit ändern' : 'Ausdauer-Einheit'}</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+      <div class="out-acts">${OUTDOOR.map(a => `<button class="out-act ${a.id === r.act ? 'on' : ''}" data-act="${a.id}">${img(a)}<span>${a.name}</span></button>`).join('')}</div>
+      <p class="eyebrow" style="margin:16px 0 6px">Art</p>
+      <div class="chips">${Object.entries(RUN_TYPES).filter(([k]) => k !== 'other').map(([k, t]) => `<button class="chip ${r.type === k ? 'on' : ''}" data-rt="${k}">${t.label}</button>`).join('')}</div>
+      <div class="od-grid" style="margin-top:12px">
+        <label class="field"><span class="eyebrow">Strecke</span><span class="od-in"><input class="input" id="rsKm" type="number" inputmode="decimal" step="any" min="0" value="${r.km || ''}" placeholder="10"><span class="muted">km</span></span></label>
+        <label class="field"><span class="eyebrow">oder Dauer</span><span class="od-in"><input class="input" id="rsMin" type="number" inputmode="numeric" min="0" value="${r.min || ''}" placeholder="45"><span class="muted">min</span></span></label>
+      </div>
+      <p class="eyebrow" style="margin:6px 0 6px">Pulszone</p>
+      <div class="seg zone-seg">${zones.map(z => `<button class="${(r.zone || '') === z ? 'on' : ''}" data-z="${z}">${z || '–'}</button>`).join('')}</div>
+      ${!thresholdPace(P) && !thresholdHr(P) ? `<p class="tiny-hint">Mit deinen <button class="link-btn lime" id="rsProf">Leistungsdaten</button> füllt die App Pace und Puls zur Zone automatisch aus.</p>` : ''}
+      <div class="od-grid" style="margin-top:10px">
+        ${hasPace(r.act) ? `<label class="field"><span class="eyebrow">Pace (min/km)</span><span class="od-in"><input class="input" id="rsP0" inputmode="numeric" placeholder="5:30" value="${esc(paceTxt[0])}"><span class="muted">–</span><input class="input" id="rsP1" inputmode="numeric" placeholder="5:45" value="${esc(paceTxt[1])}"></span></label>` : ''}
+        <label class="field"><span class="eyebrow">Puls (bpm)</span><span class="od-in"><input class="input" id="rsH0" type="number" inputmode="numeric" placeholder="140" value="${hrTxt[0]}"><span class="muted">–</span><input class="input" id="rsH1" type="number" inputmode="numeric" placeholder="155" value="${hrTxt[1]}"></span></label>
+      </div>
+      <label class="field"><span class="eyebrow">Ablauf <span class="muted">(optional)</span></span><textarea class="input" id="rsDesc" rows="2" maxlength="300" placeholder="z. B. 2 km Einlaufen, 3×2 km Z4, 2' Trabpause, 2 km Auslaufen">${esc(r.desc || '')}</textarea></label>
+      <p class="small" id="rsErr" style="color:var(--hot);min-height:1.2em;margin:4px 0 0"></p>
+      <button class="btn btn-lime btn-block" id="rsSave">Übernehmen</button>
+      ${onBack ? '<button class="btn btn-ghost btn-block" id="rsBack" style="margin-top:8px">Zurück</button>' : ''}`;
+    const keep = () => {
+      r.km = $('#rsKm', body).value; r.min = $('#rsMin', body).value; r.desc = $('#rsDesc', body).value;
+      if ($('#rsP0', body)) paceTxt = [$('#rsP0', body).value, $('#rsP1', body).value];
+      hrTxt = [$('#rsH0', body).value, $('#rsH1', body).value];
+    };
+    $$('[data-act]', body).forEach(b => b.onclick = () => { keep(); r.act = b.dataset.act; if (!hasPace(r.act)) paceTxt = ['', '']; else if (!paceTxt[0]) fill(); draw(body); });
+    $$('[data-rt]', body).forEach(b => b.onclick = () => { keep(); r.type = b.dataset.rt; const z = RUN_TYPES[r.type].zone; if (z && (z !== 'RT' || race)) { r.zone = z; fill(); } draw(body); });
+    $$('[data-z]', body).forEach(b => b.onclick = () => { keep(); r.zone = b.dataset.z; fill(); draw(body); });
+    $('#rsProf', body)?.addEventListener('click', () => { keep(); runProfileSheet(() => runSpecSheet({ ...r, pace: null, hr: null }, onSave, onBack)); });
+    $('#rsBack', body)?.addEventListener('click', () => onBack());
+    $('#rsSave', body).onclick = () => {
+      keep();
+      const km = parseFloat(String(r.km).replace(',', '.')) || 0, min = Math.round(+r.min) || 0;
+      if (!km && !min && !r.desc.trim()) { $('#rsErr', body).textContent = 'Gib eine Strecke, Dauer oder einen Ablauf ein.'; return; }
+      const p = paceTxt.map(parseDur), h = hrTxt.map(v => Math.round(+v) || null);
+      onSave({
+        act: r.act, type: r.type, ...(km ? { km: +km.toFixed(2) } : {}), ...(min ? { min } : {}), ...(r.zone ? { zone: r.zone } : {}),
+        ...(hasPace(r.act) && p[0] && p[1] ? { pace: [Math.min(p[0], p[1]), Math.max(p[0], p[1])] } : {}),
+        ...(h[0] || h[1] ? { hr: h } : {}), ...(r.desc.trim() ? { desc: r.desc.trim() } : {}),
+      });
+    };
+  };
+  openSheet('', draw);
+}
+
+// Termin anlegen/ändern: einmalig (Datum) oder jede Woche (Wochentage, mit optionaler Pause)
+function eventSheet(orig, redraw) {
+  const isRec = !!orig?.id && trainEvents().some(e => e.id === orig.id);
+  const e = { text: '', days: [], hard: true, pause: null, ...(orig || {}) };
+  let date = orig?.date || todayKey();
+  const days = new Set(e.days || []);
+  openSheet(`<div class="sheet-grip"></div>
+    <div class="row between" style="margin-bottom:12px"><h2 class="h-display h-lg" style="margin:0">${isRec ? 'Termin ändern' : 'Termin'}</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    <div class="field"><label for="evText">Was?</label><input id="evText" class="input" maxlength="50" placeholder="z. B. Fußballspiel, Spinning-Kurs" value="${esc(e.text)}" autocomplete="off"></div>
+    <p class="eyebrow">Jede Woche</p>
+    <div class="tp-days tp-wd">${DAY_SHORT.map((d, i) => `<button class="chip ${days.has(i) ? 'on' : ''}" data-evd="${i}" aria-pressed="${days.has(i)}"><b>${d}</b></button>`).join('')}</div>
+    <div id="evOnce" ${days.size ? 'hidden' : ''}><div class="field" style="margin-top:12px"><label for="evDate">Oder einmalig am</label><input id="evDate" class="input" type="date" value="${date}"></div></div>
+    <div id="evPause" ${days.size ? '' : 'hidden'}><p class="eyebrow" style="margin-top:14px">Pause <span class="muted">(optional, z. B. Winterpause)</span></p>
+      <div class="od-grid"><label class="field"><span class="eyebrow">von</span><input id="evP0" class="input" type="date" value="${e.pause?.from || ''}"></label><label class="field"><span class="eyebrow">bis</span><input id="evP1" class="input" type="date" value="${e.pause?.to || ''}"></label></div></div>
+    <button class="toggle-row" id="evHard" style="margin-top:12px" aria-pressed="${!!e.hard}"><span><b>Harte Belastung</b><span class="small muted" style="display:block">Sprints, Spiel, Wettkampf – der Laufplan hält den Tag davor locker</span></span><span class="switch ${e.hard ? 'on' : ''}"></span></button>
+    <p class="small" id="evErr" style="color:var(--hot);min-height:1.2em;margin:6px 0 0"></p>
+    <button class="btn btn-lime btn-block" id="evSave">Speichern</button>
+    ${isRec ? '<button class="btn btn-block btn-danger" id="evDel" style="background:transparent;margin-top:6px">Termin löschen</button>' : ''}`, body => {
+    $$('[data-evd]', body).forEach(b => b.onclick = () => {
+      const i = +b.dataset.evd; if (days.has(i)) days.delete(i); else days.add(i);
+      b.classList.toggle('on', days.has(i)); b.setAttribute('aria-pressed', days.has(i));
+      $('#evOnce', body).hidden = days.size > 0; $('#evPause', body).hidden = !days.size;
+    });
+    $('#evHard', body).onclick = ev => { e.hard = !e.hard; $('.switch', ev.currentTarget).classList.toggle('on', e.hard); ev.currentTarget.setAttribute('aria-pressed', e.hard); };
+    $('#evSave', body).onclick = () => {
+      const text = $('#evText', body).value.trim();
+      if (!text) { $('#evErr', body).textContent = 'Wie heißt der Termin?'; $('#evText', body).focus(); return; }
+      if (days.size) {
+        const p0 = $('#evP0', body).value, p1 = $('#evP1', body).value;
+        const item = { id: isRec ? e.id : db.uid(), text, days: [...days].sort(), hard: !!e.hard, ...(p0 ? { pause: { from: p0, to: p1 && p1 >= p0 ? p1 : p0 } } : {}) };
+        saveTrainEvents(isRec ? trainEvents().map(x => x.id === item.id ? item : x) : [...trainEvents(), item]);
+        toast(`${text}: jede Woche ${daysText(item.days)}`);
+      } else {
+        date = $('#evDate', body).value || date;
+        if (isRec) saveTrainEvents(trainEvents().filter(x => x.id !== e.id));
+        saveTrainPlan([...myTrainPlan(), { id: db.uid(), date, kind: 'event', text, hard: !!e.hard }]);
+        toast('Termin eingetragen');
+      }
+      closeSheet(); redraw?.();
+    };
+    $('#evDel', body)?.addEventListener('click', () => {
+      if (!confirm(`„${e.text}“ aus dem Trainingsplan löschen?`)) return;
+      saveTrainEvents(trainEvents().filter(x => x.id !== e.id)); closeSheet(); toast('Termin gelöscht'); redraw?.();
+    });
+  });
+}
+
+// Leistungsdaten: Grundlage für Zonen, Laufplan und die Auswertung importierter Läufe
+function zonesTableHtml(P) {
+  const zs = runZones(P);
+  if (!zs[0].pace && !zs[0].hr) return '<p class="small muted">Noch keine Zonen – trag mindestens Schwellen-Pace, Schwellenpuls oder einen Wettkampf ein.</p>';
+  return `<table class="info-table zone-table"><thead><tr><th>Zone</th><th>Pace</th><th>Puls</th></tr></thead><tbody>
+    ${zs.map(z => `<tr><td><span class="zone-tag z-${z.k}">${z.k}</span> ${esc(z.name)}<span class="small muted" style="display:block">${esc(z.use)}</span></td><td>${z.pace ? `${fmtPace(z.pace[0])}–${fmtPace(z.pace[1])}` : '–'}</td><td>${z.hr ? (z.hr[0] ? `${z.hr[0]}–${z.hr[1]}` : `< ${z.hr[1]}`) : '–'}</td></tr>`).join('')}
+  </tbody></table>`;
+}
+function runProfileSheet(onDone) {
+  const P = { ...runProfile() };
+  const raceK = () => RACE_DISTS.find(d => Math.abs(d.km - (+P.raceKm || 0)) < 0.05)?.k || '';
+  openSheet(`<div class="sheet-grip"></div>
+    <div class="row between" style="margin-bottom:6px"><h2 class="h-display h-lg" style="margin:0">Leistungsdaten</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    <p class="small muted" style="margin:0 0 12px">Findest du in Garmin Connect unter „Leistungsstatistiken“ (Laktatschwelle, VO2max). Je mehr du einträgst, desto genauer werden Zonen und Plan.</p>
+    <div class="od-grid">
+      <label class="field"><span class="eyebrow">Schwellen-Pace</span><span class="od-in"><input class="input" id="rpT" inputmode="numeric" placeholder="4:33" value="${P.thrPace ? fmtPace(P.thrPace) : ''}"><span class="muted">/km</span></span></label>
+      <label class="field"><span class="eyebrow">Schwellenpuls</span><span class="od-in"><input class="input" id="rpL" type="number" inputmode="numeric" placeholder="179" value="${P.lthr || ''}"><span class="muted">bpm</span></span></label>
+      <label class="field"><span class="eyebrow">Max. Puls</span><span class="od-in"><input class="input" id="rpM" type="number" inputmode="numeric" placeholder="203" value="${P.hfmax || ''}"><span class="muted">bpm</span></span></label>
+      <label class="field"><span class="eyebrow">VO2max</span><input class="input" id="rpV" type="number" inputmode="numeric" placeholder="52" value="${P.vo2 || ''}"></label>
+    </div>
+    <p class="eyebrow" style="margin-top:6px">Letzter Wettkampf <span class="muted">(optional)</span></p>
+    <div class="chips" id="rpRace">${RACE_DISTS.map(d => `<button class="chip ${raceK() === d.k ? 'on' : ''}" data-rk="${d.km}">${d.label}</button>`).join('')}</div>
+    <label class="field" style="margin-top:10px"><span class="eyebrow">Zeit</span><input class="input" id="rpRT" inputmode="numeric" placeholder="1:44:19" value="${P.raceSec ? fmtDur(P.raceSec) : ''}"></label>
+    <p class="eyebrow section">Deine Zonen</p>
+    <div id="rpZones">${zonesTableHtml(P)}</div>
+    <p class="tiny-hint">Pace aus der Schwellen-Pace, sonst aus dem Wettkampf oder grob aus der VO2max. Puls aus dem Schwellenpuls, sonst 88 % vom Maximalpuls. Bei lockeren Läufen gilt: Puls schlägt Pace.</p>
+    <button class="btn btn-lime btn-block section" id="rpSave">Speichern</button>`, body => {
+    const read = () => {
+      P.thrPace = parseDur($('#rpT', body).value) || null; if (P.thrPace && P.thrPace > 900) P.thrPace = null;
+      P.lthr = Math.round(+$('#rpL', body).value) || null; P.hfmax = Math.round(+$('#rpM', body).value) || null; P.vo2 = +$('#rpV', body).value || null;
+      P.raceSec = parseDur($('#rpRT', body).value.includes(':') ? $('#rpRT', body).value : '') || null;
+      $('#rpZones', body).innerHTML = zonesTableHtml(P);
+    };
+    $$('input', body).forEach(i => i.oninput = read);
+    $$('[data-rk]', body).forEach(b => b.onclick = () => { P.raceKm = +P.raceKm === +b.dataset.rk ? null : +b.dataset.rk; $$('[data-rk]', body).forEach(x => x.classList.toggle('on', +x.dataset.rk === +P.raceKm)); read(); });
+    $('#rpSave', body).onclick = () => {
+      read();
+      db.setSetting('runProfile', Object.fromEntries(Object.entries(P).filter(([, v]) => v != null && v !== '')));
+      toast('Leistungsdaten gespeichert');
+      if (onDone) onDone(); else { closeSheet(); route(); }
+    };
+  });
+}
+
+// Laufplan auf ein Event hin: Karte unter „Meine Pläne“
+const progEntries = id => myTrainPlan().filter(x => x.prog === id).sort((a, b) => a.date < b.date ? -1 : 1);
+function runProgramCard() {
+  const pg = runProgram();
+  if (!pg) return `<div class="card run-goal"><p class="eyebrow">Laufplan</p><div class="h-display h-md">Für ein Event trainieren</div>
+    <p class="small muted" style="margin:6px 0 0">Datum, Zielzeit und dein Fitnessstand – die App plant jede Woche mit Art, Länge, Pulszone und Pace. Feste Termine wie ein Fußballspiel werden eingeplant.</p>
+    <div class="row" style="gap:8px;margin-top:12px"><button class="btn btn-lime" id="rpNew" style="flex:1">${ICON.flag} Laufplan erstellen</button><button class="btn btn-ghost" id="rpZones" style="flex:1">Meine Zonen</button></div></div>`;
+  const t = todayKey(), left = diffDays(t, pg.date), wk = Math.min(pg.weeks, Math.max(1, Math.floor(diffDays(pg.start, t) / 7) + 1));
+  const wsK = weekStartOf(t), weK = addDays(wsK, 6);
+  const plannedKm = progEntries(pg.id).filter(x => x.date >= wsK && x.date <= weK && x.run.type !== 'race').reduce((a, x) => a + (x.run.km || 0), 0);
+  const doneKm = db.sessions().filter(s => s.finished && s.outdoor && s.entries[0]?.exId === 'laufen' && keyOf(new Date(s.date)) >= wsK && keyOf(new Date(s.date)) <= weK).reduce((a, s) => a + (s.entries[0].sets[0].km || 0), 0);
+  const ph = pg.phases.find(p => wk >= p[1] && wk <= p[2])?.[0] || '';
+  const past = left < 0;
+  return `<div class="card run-goal"><div class="row between"><p class="eyebrow" style="margin:0">Laufplan</p><button class="icon-btn" id="rpZones" aria-label="Zonen und Leistungsdaten">${ICON.info}</button></div>
+    <div class="h-display h-md" style="margin-top:4px">${esc(pg.name)}</div>
+    <div class="small muted">${fmtKey(pg.date)} · ${esc(distLabel(pg.km))} · Ziel ${fmtDur(pg.targetSec)}${pg.predicted ? ' (Prognose)' : ''}</div>
+    ${past ? '<p class="small" style="margin:10px 0 0">Das Event ist vorbei – erstelle einen neuen Plan fürs nächste Ziel.</p>' : `<div class="run-kv" style="margin-top:12px">
+      <div><b>${left}</b><span>${left === 1 ? 'Tag' : 'Tage'} noch</span></div>
+      <div><b>${wk}/${pg.weeks}</b><span>${esc(ph)}</span></div>
+      <div><b>${fmtDec(doneKm, 1)}<small>/${fmtDec(plannedKm, 0)}</small></b><span>km diese Woche</span></div></div>
+      <div class="km-bar"><i style="width:${plannedKm ? Math.min(100, doneKm / plannedKm * 100) : 0}%"></i></div>`}
+    <div class="row" style="gap:8px;margin-top:12px"><button class="btn btn-lime" id="rpView" style="flex:1">${ICON.list} Plan ansehen</button><button class="btn btn-ghost" id="rpNew" style="flex:1">${past ? 'Neuer Plan' : 'Anpassen'}</button></div></div>`;
+}
+function bindRunProgramCard(root) {
+  $('#rpNew', root)?.addEventListener('click', () => runProgramWizard());
+  $('#rpZones', root)?.addEventListener('click', () => runProfileSheet());
+  $('#rpView', root)?.addEventListener('click', () => runProgramSheet());
+}
+function runProgramSheet() {
+  const pg = runProgram(); if (!pg) return;
+  const all = progEntries(pg.id), t = todayKey();
+  const cur = Math.max(1, Math.floor(diffDays(pg.start, t) / 7) + 1);
+  const weeks = Array.from({ length: pg.weeks }, (_, i) => i + 1);
+  openSheet(`<div class="sheet-grip"></div>
+    <div class="row between" style="margin-bottom:6px"><h2 class="h-display h-lg" style="margin:0">${esc(pg.name)}</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    <p class="small muted" style="margin:0 0 10px">${fmtKey(pg.date)} · ${esc(distLabel(pg.km))} · Ziel ${fmtDur(pg.targetSec)} · Renntempo ${fmtPace(pg.targetSec / pg.km)} min/km</p>
+    <div class="chips" style="margin-bottom:10px">${pg.phases.map(p => `<span class="chip">${esc(p[0])} · W${p[1]}${p[2] > p[1] ? `–${p[2]}` : ''}</span>`).join('')}</div>
+    ${weeks.map(w => {
+      const items = all.filter(x => x.wk === w);
+      const km = items.filter(x => x.run?.type !== 'race').reduce((a, x) => a + (x.run?.km || 0), 0);
+      const label = items[0]?.ph || `Woche ${w}`;
+      const extra = items.length ? [...new Set(items.map(x => x.date))] : [];
+      const evs = extra.flatMap(k => trainItemsOf(k).filter(i => i.kind === 'event'));
+      return `<div class="card mp-day ${w === cur ? 'today' : ''} ${w < cur ? 'past' : ''}" id="rpw-${w}">
+        <div class="mp-dhead"><span><b>${esc(label)}</b></span><span class="small muted">${fmtDec(km, 0)} km</span></div>
+        ${items.length ? items.map(x => `<div class="rp-row"><span class="rp-d">${DAY_SHORT[dayIdxOf(x.date)]} ${parseKey(x.date).getDate()}.${parseKey(x.date).getMonth() + 1}.</span>${trainRow(x, 'mp-item tp-item')}</div>`).join('') : '<p class="small muted" style="margin:4px 0 0">Schon vorbei – ältere Wochen werden nach 8 Wochen aufgeräumt.</p>'}
+        ${evs.length ? `<p class="small muted" style="margin:6px 0 0">${ICON.cal} ${esc([...new Set(evs.map(e => e.text))].join(', '))}</p>` : ''}</div>`;
+    }).join('')}
+    <button class="btn btn-ghost btn-block" id="rpZ2" style="margin-top:8px">Zonen & Leistungsdaten</button>
+    <button class="btn btn-block btn-danger" id="rpDel" style="background:transparent;margin-top:6px">Laufplan beenden</button>`, body => {
+    bindTrainPlan(body, () => runProgramSheet());
+    $('#rpZ2', body).onclick = () => runProfileSheet(() => runProgramSheet());
+    $('#rpDel', body).onclick = () => {
+      if (!confirm('Laufplan beenden? Die geplanten Läufe verschwinden aus dem Trainingsplan, deine erledigten Trainings bleiben.')) return;
+      saveTrainPlan(myTrainPlan().filter(x => x.prog !== pg.id)); db.setSetting('runProgram', null);
+      closeSheet(); toast('Laufplan beendet'); route();
+    };
+    $(`#rpw-${cur}`, body)?.scrollIntoView({ block: 'start' });
+  });
+}
+// Assistent: Ziel → Fitnessstand → Wochenstruktur → Plan
+function runProgramWizard() {
+  const pg = runProgram(), P0 = runProfile();
+  const hardEv = trainEvents().filter(e => e.hard);
+  const recentLong = Math.max(0, ...db.sessions().filter(s => s.outdoor && s.entries[0]?.exId === 'laufen' && Date.now() - new Date(s.date) < 42 * 86400000).map(s => s.entries[0].sets[0].km || 0));
+  const o = {
+    name: pg?.name || '', date: pg?.date || addDays(todayKey(), 16 * 7), km: pg?.km || 21.0975, target: pg && !pg.predicted ? fmtDur(pg.targetSec) : '',
+    start: todayKey(), days: new Set(pg?.days || [0, 1, 2, 4]), longDay: pg?.longDay ?? 0, qual: new Set(pg?.qualDays || [1]),
+    hard: new Set(pg?.hardDays || hardEv.flatMap(e => e.days)), hardName: pg?.hardName || hardEv[0]?.text || '',
+    startLong: recentLong ? Math.round(recentLong) : '',
+    P: { ...P0 },
+  };
+  const draw = body => {
+    const P = o.P, T = thresholdPace(P), pred = predictSec(P, o.km);
+    const N = o.date > o.start ? planWeeks(o.start, o.date) : 0;
+    body.innerHTML = `<div class="sheet-grip"></div>
+      <div class="row between" style="margin-bottom:6px"><h2 class="h-display h-lg" style="margin:0">Laufplan</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+      <p class="eyebrow section" style="margin-top:6px">1 · Ziel</p>
+      <div class="field"><label for="wzName">Event</label><input id="wzName" class="input" maxlength="50" placeholder="z. B. Halbmarathon Hannover" value="${esc(o.name)}" autocomplete="off"></div>
+      <div class="chips">${RACE_DISTS.map(d => `<button class="chip ${Math.abs(d.km - o.km) < 0.05 ? 'on' : ''}" data-wd="${d.km}">${d.label}</button>`).join('')}</div>
+      <div class="od-grid" style="margin-top:10px">
+        <label class="field"><span class="eyebrow">Datum</span><input id="wzDate" class="input" type="date" value="${o.date}" min="${addDays(todayKey(), 21)}"></label>
+        <label class="field"><span class="eyebrow">Zielzeit</span><input id="wzTarget" class="input" inputmode="numeric" placeholder="${pred ? fmtDur(pred) : '1:35:00'}" value="${esc(o.target)}"></label>
+      </div>
+      ${pred ? `<p class="tiny-hint" style="margin-top:0">Prognose aus deinen Daten: ${fmtDur(pred)} (${fmtPace(pred / o.km)} min/km). Leer lassen = Prognose als Ziel.</p>` : ''}
+      <p class="eyebrow section">2 · Fitnessstand</p>
+      <div class="od-grid">
+        <label class="field"><span class="eyebrow">Schwellen-Pace</span><span class="od-in"><input class="input" id="wzT" inputmode="numeric" placeholder="4:33" value="${P.thrPace ? fmtPace(P.thrPace) : ''}"><span class="muted">/km</span></span></label>
+        <label class="field"><span class="eyebrow">Schwellenpuls</span><span class="od-in"><input class="input" id="wzL" type="number" inputmode="numeric" placeholder="179" value="${P.lthr || ''}"><span class="muted">bpm</span></span></label>
+        <label class="field"><span class="eyebrow">Max. Puls</span><span class="od-in"><input class="input" id="wzM" type="number" inputmode="numeric" placeholder="203" value="${P.hfmax || ''}"><span class="muted">bpm</span></span></label>
+        <label class="field"><span class="eyebrow">VO2max</span><input class="input" id="wzV" type="number" inputmode="numeric" placeholder="52" value="${P.vo2 || ''}"></label>
+        <label class="field"><span class="eyebrow">Längster Lauf zuletzt</span><span class="od-in"><input class="input" id="wzLong" type="number" inputmode="decimal" placeholder="14" value="${o.startLong}"><span class="muted">km</span></span></label>
+      </div>
+      ${!T ? '<p class="tiny-hint" style="margin-top:0">Mindestens Schwellen-Pace oder VO2max – oder einen Wettkampf unter „Zonen & Leistungsdaten“.</p>' : ''}
+      <p class="eyebrow section">3 · Wochenstruktur</p>
+      <p class="small muted" style="margin:-4px 0 8px">An welchen Tagen läufst du?</p>
+      <div class="tp-days tp-wd">${DAY_SHORT.map((d, i) => `<button class="chip ${o.days.has(i) ? 'on' : ''}" data-wday="${i}"><b>${d}</b></button>`).join('')}</div>
+      <p class="small muted" style="margin:12px 0 8px">Longrun am</p>
+      <div class="tp-days tp-wd">${DAY_SHORT.map((d, i) => `<button class="chip ${o.longDay === i ? 'on' : ''}" data-wlong="${i}" ${o.days.has(i) ? '' : 'disabled'}><b>${d}</b></button>`).join('')}</div>
+      <p class="small muted" style="margin:12px 0 8px">Tempo-/Intervalltag <span class="muted">(1–2)</span></p>
+      <div class="tp-days tp-wd">${DAY_SHORT.map((d, i) => `<button class="chip ${o.qual.has(i) ? 'on' : ''}" data-wq="${i}" ${o.days.has(i) && i !== o.longDay ? '' : 'disabled'}><b>${d}</b></button>`).join('')}</div>
+      <p class="small muted" style="margin:12px 0 8px">Feste harte Termine <span class="muted">(z. B. Fußballspiel)</span></p>
+      <div class="tp-days tp-wd">${DAY_SHORT.map((d, i) => `<button class="chip ${o.hard.has(i) ? 'on' : ''}" data-wh="${i}"><b>${d}</b></button>`).join('')}</div>
+      ${o.hard.size ? `<input id="wzHardName" class="input" style="margin-top:8px" maxlength="40" placeholder="Name, z. B. Fußballspiel" value="${esc(o.hardName)}">` : ''}
+      ${[...o.qual].some(q => o.hard.has((q + 1) % 7)) ? '<p class="tiny-hint" style="color:var(--warn)">Ein Tempotag liegt direkt vor einem harten Termin – besser einen anderen Tag wählen.</p>' : ''}
+      <div class="info-box section">${N >= 4 ? `<b>${N} Wochen</b> bis zum Event · ${o.days.size} Läufe pro Woche · Longrun bis ${Math.max(o.km <= 6 ? 12 : o.km <= 12 ? 16 : o.km <= 25 ? 22 : 32, +o.startLong || 0)} km. Alle 4 Wochen eine Entlastungswoche, am Ende Tapering.` : 'Wähle ein Datum mindestens 4 Wochen in der Zukunft.'}</div>
+      <p class="small" id="wzErr" style="color:var(--hot);min-height:1.2em;margin:6px 0 0"></p>
+      <button class="btn btn-lime btn-block" id="wzGo">${pg ? 'Plan neu berechnen' : 'Plan erstellen'}</button>
+      <p class="tiny-hint">Die Einheiten landen im Trainingsplan (Home und Woche). Jede einzelne kannst du danach verschieben oder ändern. ${pg ? 'Neu berechnen ersetzt die noch offenen Läufe des alten Plans.' : ''}</p>`;
+    const keep = () => {
+      o.name = $('#wzName', body).value; o.date = $('#wzDate', body).value || o.date; o.target = $('#wzTarget', body).value;
+      P.thrPace = parseDur($('#wzT', body).value) || P.thrPace || null; if (!$('#wzT', body).value) P.thrPace = null;
+      P.lthr = Math.round(+$('#wzL', body).value) || null; P.hfmax = Math.round(+$('#wzM', body).value) || null; P.vo2 = +$('#wzV', body).value || null;
+      o.startLong = $('#wzLong', body).value; if ($('#wzHardName', body)) o.hardName = $('#wzHardName', body).value;
+    };
+    const tog = (set, i) => { if (set.has(i)) set.delete(i); else set.add(i); };
+    $$('[data-wd]', body).forEach(b => b.onclick = () => { keep(); o.km = +b.dataset.wd; draw(body); });
+    $$('[data-wday]', body).forEach(b => b.onclick = () => { keep(); const i = +b.dataset.wday; tog(o.days, i); if (!o.days.has(o.longDay)) o.longDay = [...o.days].sort((a, c) => c - a)[0] ?? 0; o.qual.delete(o.longDay); [...o.qual].forEach(q => { if (!o.days.has(q)) o.qual.delete(q); }); draw(body); });
+    $$('[data-wlong]', body).forEach(b => b.onclick = () => { keep(); o.longDay = +b.dataset.wlong; o.qual.delete(o.longDay); draw(body); });
+    $$('[data-wq]', body).forEach(b => b.onclick = () => { keep(); const i = +b.dataset.wq; if (!o.qual.has(i) && o.qual.size >= 2) return; tog(o.qual, i); draw(body); });
+    $$('[data-wh]', body).forEach(b => b.onclick = () => { keep(); tog(o.hard, +b.dataset.wh); draw(body); });
+    ['#wzT', '#wzL', '#wzM', '#wzV', '#wzDate'].forEach(s => $(s, body).onchange = () => { keep(); draw(body); });
+    $('#wzGo', body).onclick = () => {
+      keep();
+      const err = m => { $('#wzErr', body).textContent = m; };
+      if (o.days.size < 2) return err('Wähle mindestens 2 Lauftage.');
+      if (!o.days.has(o.longDay)) return err('Der Longrun-Tag muss ein Lauftag sein.');
+      const targetSec = o.target.trim() ? parseDur(o.target.includes(':') ? o.target : '') : null;
+      if (o.target.trim() && !targetSec) return err('Zielzeit bitte als h:mm:ss, z. B. 1:35:00.');
+      let res;
+      try {
+        res = buildRunPlan({ name: o.name.trim(), date: o.date, km: o.km, targetSec, profile: P, start: o.start, days: [...o.days], longDay: o.longDay, qualDays: [...o.qual], hardDays: [...o.hard], hardName: o.hardName.trim(), startLong: +String(o.startLong).replace(',', '.') || 0 });
+      } catch (e) { return err(e.message); }
+      const id = db.uid();
+      // Leistungsdaten merken, offene Läufe eines alten Plans ersetzen
+      db.setSetting('runProfile', Object.fromEntries(Object.entries({ ...runProfile(), ...P }).filter(([, v]) => v != null && v !== '')));
+      const keepList = myTrainPlan().filter(x => !(pg && x.prog === pg.id && x.date >= todayKey()));
+      saveTrainPlan([...keepList, ...res.entries.map(e => ({ id: db.uid(), prog: id, ...e }))]);
+      db.setSetting('runProgram', { id, ...res.meta });
+      // Harte Termine als wiederkehrende Termine anlegen, falls noch nicht vorhanden
+      const covered = new Set(trainEvents().filter(e => e.hard).flatMap(e => e.days));
+      const missing = [...o.hard].filter(d => !covered.has(d));
+      if (missing.length) saveTrainEvents([...trainEvents(), { id: db.uid(), text: o.hardName.trim() || 'Spiel', days: missing.sort(), hard: true }]);
+      toast(`${res.meta.weeks} Wochen geplant – los geht's!`);
+      route(); runProgramSheet();
+    };
+  };
+  openSheet('', draw);
+}
+
+// ---------- Import aus Garmin Connect (GPX/TCX) ----------
+// Garmin Connect (Website, auch am Handy im Browser): Aktivität öffnen → Zahnrad → „Als TCX exportieren“ oder „Als GPX exportieren“.
+// Die Datei wird nur im Browser gelesen; gespeichert wird eine kompakte Zusammenfassung.
+function pickTrackFiles(opts = {}) {
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.multiple = true; inp.hidden = true; inp.className = 'track-input'; // ohne accept: iOS graut .tcx sonst aus
+  $$('.track-input').forEach(x => x.remove()); document.body.append(inp);
+  inp.onchange = async () => {
+    const files = [...inp.files]; inp.remove(); if (!files.length) return;
+    const parsed = [];
+    for (const f of files) {
+      if (!/\.(gpx|tcx|xml)$/i.test(f.name)) { toast(`${f.name}: bitte eine GPX- oder TCX-Datei wählen (FIT geht nicht)`); continue; }
+      if (f.size > 25e6) { toast(`${f.name} ist zu groß`); continue; }
+      try { parsed.push({ t: parseTrack(await f.text()), name: f.name }); } catch (e) { toast(`${f.name}: ${e.message}`); }
+    }
+    if (parsed.length === 1) trackPreviewSheet(parsed[0].t, parsed[0].name, opts);
+    else if (parsed.length > 1) {
+      let n = 0, dup = 0;
+      for (const p of parsed) { if (trackDup(p.t)) { dup++; continue; } saveTrackSession(p.t, p.t.sport || opts.spec?.act || 'laufen'); n++; }
+      closeSheet(); toast(`${n} ${n === 1 ? 'Einheit' : 'Einheiten'} importiert${dup ? ` · ${dup} schon vorhanden` : ''}`); route();
+    }
+  };
+  inp.click();
+}
+const trackDup = t => t.start && db.sessions().find(s => s.outdoor && Math.abs(new Date(s.date) - new Date(t.start)) < 3 * 60000);
+function saveTrackSession(t, act, replaceId = null) {
+  const start = t.start || new Date(Date.now() - t.sec * 1000).toISOString();
+  const tr = Object.fromEntries(Object.entries({ sec: t.sec, elapsed: t.elapsed, gain: t.gain, loss: t.loss, hrAvg: t.hrAvg, hrMax: t.hrMax, hist: t.hist, cal: t.cal, cad: t.cad, splits: t.splits?.length ? t.splits : null, ser: Object.keys(t.ser || {}).length ? t.ser : null, poly: t.poly || null })
+    .filter(([, v]) => v != null && v !== 0));
+  const s = {
+    id: replaceId || db.uid(), date: start, end: new Date(new Date(start).getTime() + (t.elapsed || t.sec) * 1000).toISOString(),
+    templateId: null, finished: true, outdoor: true, src: 'datei', ...(t.title ? { title: t.title } : {}),
+    entries: [{ exId: act, sets: [{ min: Math.max(1, Math.round(t.sec / 60)), ...(t.km ? { km: +t.km.toFixed(3) } : {}), done: true }] }],
+    track: tr,
+  };
+  db.saveSession(s);
+  return s.id;
+}
+function trackPreviewSheet(t, fileName, opts = {}) {
+  let act = t.sport || opts.spec?.act || 'laufen';
+  const dup = trackDup(t);
+  const when = t.start ? `${fmtDateLong(t.start)}, ${fmtTime(t.start)} Uhr` : 'ohne Zeitangabe – heute';
+  openSheet(`<div class="sheet-grip"></div>
+    <div class="row between" style="margin-bottom:6px"><p class="eyebrow" style="margin:0">Import · ${esc(fileName)}</p><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    <h2 class="h-display h-lg" style="margin:0 0 4px">${esc(t.title || 'Neue Einheit')}</h2>
+    <p class="small muted" style="margin:0 0 12px">${esc(when)}</p>
+    ${t.poly ? routeSvg(t.poly) : ''}
+    ${trackStatsHtml(t, act)}
+    ${!t.sport ? '<p class="small" style="margin:12px 0 6px">Welche Sportart war das?</p>' : '<p class="eyebrow" style="margin:14px 0 6px">Sportart</p>'}
+    <div class="out-acts">${OUTDOOR.map(a => `<button class="out-act ${a.id === act ? 'on' : ''}" data-act="${a.id}">${img(a)}<span>${a.name}</span></button>`).join('')}</div>
+    ${dup ? `<div class="info-box" style="margin-top:12px">Zu dieser Uhrzeit ist schon eine Einheit eingetragen (${esc(sessionName(dup))}, ${esc(outdoorSummary(dup))}). Beim Speichern wird sie durch die Datei ersetzt.</div>` : ''}
+    <button class="btn btn-lime btn-block section" id="tkSave">${dup ? 'Ersetzen' : 'Speichern'}</button>`, body => {
+    $$('[data-act]', body).forEach(b => b.onclick = () => { act = b.dataset.act; $$('[data-act]', body).forEach(x => x.classList.toggle('on', x === b)); });
+    $('#tkSave', body).onclick = () => {
+      const id = saveTrackSession(t, act, dup?.id || null);
+      toast(`${ex(act).name} importiert`); route(); sessionSheet(id);
+    };
+  });
+}
+function trackStatsHtml(t, act) {
+  const a = ex(act), cad = t.cad ? (hasPace(act) && t.cad < 130 ? t.cad * 2 : t.cad) : null;
+  const items = [
+    t.km ? [distText(a, t.km), 'Strecke'] : null,
+    [fmtDur(t.sec), 'Zeit'],
+    t.km ? [paceText(a, t.sec / 60, t.km).replace(/ min\/km| km\/h| min\/100 m/, ''), a.unit === 'speed' ? 'Ø km/h' : a.unit === 'swim' ? 'Ø /100 m' : 'Ø min/km'] : null,
+    t.hrAvg ? [t.hrAvg, 'Ø Puls'] : null, t.hrMax ? [t.hrMax, 'Max. Puls'] : null,
+    t.gain ? [`${t.gain} m`, 'Anstieg'] : null, t.cal ? [t.cal, 'kcal'] : null, cad ? [cad, a.unit === 'speed' ? 'U/min' : 'Schritte/min'] : null,
+  ].filter(Boolean);
+  return `<div class="trk-stats">${items.map(([v, l]) => `<div><b>${esc(v)}</b><span>${l}</span></div>`).join('')}</div>`;
+}
+// Strecke als einfache Linie (ohne Kartenkacheln – es wird nichts an einen Kartendienst geschickt)
+function routeSvg(poly) {
+  const pts = decodePoly(poly); if (pts.length < 2) return '';
+  const lat0 = pts.reduce((a, p) => a + p[0], 0) / pts.length, k = Math.cos(lat0 * Math.PI / 180);
+  const xy = pts.map(([la, lo]) => [lo * k, -la]);
+  const xs = xy.map(p => p[0]), ys = xy.map(p => p[1]);
+  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+  const W = 320, H = 190, pad = 14, sc = Math.min((W - 2 * pad) / ((maxX - minX) || 1e-9), (H - 2 * pad) / ((maxY - minY) || 1e-9));
+  const ox = (W - (maxX - minX) * sc) / 2, oy = (H - (maxY - minY) * sc) / 2;
+  const P = xy.map(([x, y]) => [ox + (x - minX) * sc, oy + (y - minY) * sc]);
+  const d = 'M' + P.map(p => `${p[0].toFixed(1)} ${p[1].toFixed(1)}`).join('L');
+  const [s, e] = [P[0], P[P.length - 1]];
+  return `<svg class="trk-map" viewBox="0 0 ${W} ${H}" role="img" aria-label="Streckenverlauf"><path d="${d}" class="trk-route"/><circle cx="${e[0].toFixed(1)}" cy="${e[1].toFixed(1)}" r="5" class="trk-end"/><circle cx="${s[0].toFixed(1)}" cy="${s[1].toFixed(1)}" r="5" class="trk-start"/></svg>`;
+}
+function trackChart(vals, { invert = false, fmt = v => v, label, cls = '', area = false, span = 10 }) {
+  if (!vals) return '';
+  const pts = vals.map((v, i) => [i, v]).filter(p => p[1] != null);
+  if (pts.length < 4) return '';
+  const sorted = pts.map(p => p[1]).sort((a, b) => a - b);
+  let lo = sorted[Math.floor(sorted.length * 0.04)], hi = sorted[Math.max(0, Math.ceil(sorted.length * 0.96) - 1)];
+  if (hi - lo < span) { const c = (hi + lo) / 2; lo = c - span / 2; hi = c + span / 2; }
+  const W = 320, H = 64, n = Math.max(1, vals.length - 1);
+  const y = v => { const f = (Math.max(lo, Math.min(hi, v)) - lo) / (hi - lo); return 4 + (invert ? f : 1 - f) * (H - 8); };
+  const d = pts.map(([i, v], j) => `${j ? 'L' : 'M'}${(i / n * W).toFixed(1)} ${y(v).toFixed(1)}`).join('');
+  const fill = area ? `<path d="${d}L${(pts[pts.length - 1][0] / n * W).toFixed(1)} ${H}L${(pts[0][0] / n * W).toFixed(1)} ${H}Z" class="trk-area"/>` : '';
+  return `<div class="trk-chart"><div class="row between small"><span>${label}</span><span class="muted">${fmt(invert ? lo : hi)} … ${fmt(invert ? hi : lo)}</span></div>
+    <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" class="${cls}">${fill}<path d="${d}" class="trk-line"/></svg></div>`;
+}
+// Detailansicht einer importierten Einheit
+function trackDetailSheet(id) {
+  const s = db.sessions().find(x => x.id === id); if (!s) return;
+  const act = s.entries[0]?.exId, a = ex(act), set = s.entries[0]?.sets[0] || {}, tr = s.track || {};
+  const t = { ...tr, km: set.km, sec: tr.sec || set.min * 60 };
+  const P = runProfile(), zs = zoneSeconds(tr.hist, hrBounds(P));
+  const k = keyOf(new Date(s.date));
+  const plan = trainItemsOf(k).flatMap(x => x.kind === 'run' ? [x.run] : x.kind === 'my' ? mpCardio(myPlans().find(p => p.id === x.ref)) : []).find(r => r.act === act);
+  const splits = hasPace(act) ? (tr.splits || []) : [];
+  const spPace = sp => sp[0] / ((sp[3] || 1000) / 1000);
+  const best = splits.length ? Math.min(...splits.map(spPace)) : 0;
+  const zTot = zs ? zs.reduce((x, y) => x + y, 0) : 0;
+  openSheet(`<div class="sheet-grip"></div>
+    <div class="row between" style="margin-bottom:6px"><p class="eyebrow" style="margin:0">${fmtDateLong(s.date)} · ${fmtTime(s.date)} Uhr</p><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    <h2 class="h-display h-xl" style="margin:4px 0 2px">${esc(a?.name || 'Ausdauer')}</h2>
+    ${s.title ? `<p class="small muted" style="margin:0 0 10px">${esc(s.title)}</p>` : ''}
+    ${tr.poly ? routeSvg(tr.poly) : ''}
+    ${trackStatsHtml(t, act)}
+    ${plan ? `<div class="card run-card section"><p class="eyebrow" style="margin:0 0 8px">Geplant</p>${runSpecHtml(plan)}${runCompareHtml(plan, s)}</div>` : ''}
+    ${tr.ser ? `<div class="section">${hasPace(act) ? trackChart(tr.ser.p, { invert: true, fmt: fmtPace, label: 'Pace (min/km)', cls: 'c-pace', span: 40 }) : ''}${trackChart(tr.ser.h, { label: 'Puls (bpm)', cls: 'c-hr' })}${trackChart(tr.ser.e, { label: 'Höhe (m)', cls: 'c-ele', area: true })}</div>` : ''}
+    ${zs ? `<div class="section"><p class="eyebrow">Zeit in Pulszonen</p>${zs.map((v, i) => `<div class="zone-row"><span class="zone-tag z-Z${i + 1}">Z${i + 1}</span><div class="zone-bar"><i class="z-Z${i + 1}" style="width:${zTot ? v / zTot * 100 : 0}%"></i></div><b>${fmtDur(v)}</b><span class="small muted">${zTot ? Math.round(v / zTot * 100) : 0} %</span></div>`).join('')}</div>`
+      : tr.hist ? `<p class="tiny-hint section">Trag deine <button class="link-btn lime" id="tkProf">Leistungsdaten</button> ein, dann siehst du hier die Zeit je Pulszone.</p>` : ''}
+    ${splits.length ? `<div class="section"><p class="eyebrow">Kilometer</p><div class="splits">
+      <div class="split-row head"><span>km</span><span>Pace</span><span></span><span>Puls</span><span>Hm</span></div>
+      ${splits.map((sp, i) => `<div class="split-row"><span>${sp[3] ? fmtDec(i + sp[3] / 1000, 2) : i + 1}</span><b>${fmtPace(spPace(sp))}</b><span class="split-bar"><i style="width:${best / spPace(sp) * 100}%"></i></span><span>${sp[1] || '–'}</span><span class="muted">${sp[2] > 0 ? '+' : ''}${sp[2]}</span></div>`).join('')}</div></div>` : ''}
+    ${s.note ? `<p class="small" style="margin-top:14px">${esc(s.note)}</p>` : ''}
+    <div class="row section" style="gap:8px"><button class="btn btn-ghost" id="tkEdit" style="flex:1">${ICON.edit} Bearbeiten</button><button class="btn btn-ghost" id="tkDel" style="flex:1;color:var(--hot)">${ICON.trash} Löschen</button></div>`, body => {
+    $('#tkProf', body)?.addEventListener('click', () => runProfileSheet(() => trackDetailSheet(id)));
+    $('#tkEdit', body).onclick = () => outdoorSheet(id);
+    $('#tkDel', body).onclick = () => {
+      if (!confirm('Diese Einheit endgültig löschen?')) return;
+      db.deleteSession(id); closeSheet(); toast('Einheit gelöscht'); route();
+    };
+  });
 }
 
 // Freies Training: startet leer, Übungen kommen während des Trainings dazu.
@@ -490,7 +1229,7 @@ function pickTemplateSheet() {
   openSheet(`<div class="sheet-grip"></div><h2 class="h-display h-lg" style="margin-bottom:14px">Was steht an?</h2>
     <div class="stack">
       ${plan ? Object.values(plan.templates).map(t => `<button class="card row between" data-tpl="${t.id}" style="text-align:left"><div><div class="h-display h-md">${esc(t.name)}</div><div class="small muted">${t.items.length} Übungen</div></div><div class="thumbs">${t.items.slice(0, 4).map(i => img(ex(i.exId))).join('')}</div></button>`).join('') : ''}
-      ${myPlans().map(mp => `<button class="card row between" data-mp="${mp.id}" style="text-align:left"><div><div class="h-display h-md">${esc(mp.name)}</div><div class="small muted">Mein Plan · ${mp.items.length} Übungen</div></div><div class="thumbs">${mp.items.slice(0, 4).map(id => img(ex(id))).join('')}</div></button>`).join('')}
+      ${myPlans().map(mp => `<button class="card row between" data-mp="${mp.id}" style="text-align:left"><div><div class="h-display h-md">${esc(mp.name)}</div><div class="small muted">Mein Plan · ${esc(mpSummary(mp))}</div></div><div class="thumbs">${mpPics(mp).map(e => img(e)).join('')}</div></button>`).join('')}
       <button class="btn btn-ghost btn-block" data-tpl="">Freies Training</button>
     </div>`, body => {
     $$('[data-tpl]', body).forEach(b => b.onclick = () => { closeSheet(); if (b.dataset.tpl) startSession(b.dataset.tpl); else startFree(); });
@@ -1353,15 +2092,20 @@ function outdoorSummary(s) {
   return [x.min ? `${x.min} min` : '', distText(a, x.km), paceText(a, x.min, x.km)].filter(Boolean).join(' · ');
 }
 
-function outdoorSheet(id = null) {
+// opts: { act, spec (geplante Einheit, wird angezeigt), date }
+function outdoorSheet(id = null, opts = {}) {
   const old = id ? db.sessions().find(s => s.id === id) : null;
   const last = [...db.sessions()].filter(s => s.outdoor).sort((a, b) => new Date(b.date) - new Date(a.date))[0];
-  let act = old?.entries[0]?.exId || last?.entries[0]?.exId || OUTDOOR[0].id;
+  let act = old?.entries[0]?.exId || opts.act || last?.entries[0]?.exId || OUTDOOR[0].id;
   const ox = old?.entries[0]?.sets[0] || {};
-  const startDate = old ? keyOf(new Date(old.date)) : todayKey();
+  const startDate = old ? keyOf(new Date(old.date)) : opts.date && opts.date <= todayKey() ? opts.date : todayKey();
   const swim = () => ex(act).unit === 'swim';
   openSheet(`<div class="sheet-grip"></div>
-    <div class="row between" style="margin-bottom:12px"><h2 class="h-display h-lg" style="margin:0">${old ? 'Eintrag bearbeiten' : 'Training draußen'}</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    <div class="row between" style="margin-bottom:12px"><h2 class="h-display h-lg" style="margin:0">${old ? 'Eintrag bearbeiten' : 'Ausdauer eintragen'}</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    ${opts.spec && !old ? `<div class="card run-card" style="margin-bottom:12px"><p class="eyebrow" style="margin:0 0 8px">Geplant</p>${runSpecHtml(opts.spec)}</div>` : ''}
+    ${old ? '' : `<button class="btn btn-ghost btn-block" id="odImp" style="margin-bottom:6px">${ICON.upload} Aus Garmin Connect importieren (GPX/TCX)</button>
+      <p class="tiny-hint" style="margin:0 0 12px">Garmin Connect im Browser → Aktivität → Zahnrad → „Als TCX exportieren“. Mit Datei gibt es Strecke, Splits und Pulszonen dazu.</p>`}
+    ${old?.track ? '<p class="tiny-hint" style="margin:0 0 10px">Aus einer Datei importiert – Strecke, Splits und Puls bleiben erhalten.</p>' : ''}
     <div class="out-acts">${OUTDOOR.map(a => `<button class="out-act ${a.id === act ? 'on' : ''}" data-act="${a.id}">${img(a)}<span>${a.name}</span></button>`).join('')}</div>
     <p class="eyebrow" style="margin:16px 0 6px">Wann</p>
     <div class="seg" id="odDay"><button data-d="${todayKey()}">Heute</button><button data-d="${addDays(todayKey(), -1)}">Gestern</button><label class="od-date"><input class="input" type="date" id="odDate" value="${startDate}" max="${todayKey()}"></label></div>
@@ -1389,6 +2133,7 @@ function outdoorSheet(id = null) {
       $$('.out-act', body).forEach(x => x.classList.toggle('on', x === b)); refresh();
     });
     $$('#odDay button', body).forEach(b => b.onclick = () => { date.value = b.dataset.d; refresh(); });
+    $('#odImp', body)?.addEventListener('click', () => pickTrackFiles({ spec: opts.spec || { act } }));
     [min, km, date].forEach(i => i.oninput = () => { $('#odErr', body).textContent = ''; refresh(); });
     $('#odSave', body).onclick = () => {
       const m = Math.round(+min.value);
@@ -1404,6 +2149,7 @@ function outdoorSheet(id = null) {
       db.saveSession({
         id: old?.id || db.uid(), date: start.toISOString(), end: new Date(start.getTime() + m * 60000).toISOString(),
         templateId: null, finished: true, outdoor: true, ...(note ? { note } : {}),
+        ...(old?.track ? { track: old.track, src: old.src, ...(old.title ? { title: old.title } : {}) } : {}),
         entries: [{ exId: act, sets: [{ min: m, ...(kmVal ? { km: +kmVal.toFixed(3) } : {}), done: true }] }],
       });
       closeSheet(); toast(old ? 'Gespeichert' : `${ex(act).name} eingetragen`); route();
@@ -1705,7 +2451,7 @@ function renderFortschritt() {
   const bindSeg = () => $$('#ptab button').forEach(b => b.onclick = () => { progTab = b.dataset.v; renderFortschritt(); });
   if (progTab === 'koerper') { renderBody(seg); bindSeg(); return; }
   if (!sessions.length) {
-    view.innerHTML = `${progTop('Deine Entwicklung')}${seg}<div class="hero hero-rest"><span class="tag">Noch leer</span><h2 class="h-display h-xl" style="margin:14px 0 8px">Erste Einheit<br>zählt.</h2><p class="muted" style="margin:0">Nach deinem ersten Training siehst du hier alle Trainings, Kurven, Bestwerte und dein Wochenvolumen.</p></div><button class="btn btn-sm btn-ghost section" id="outAdd">+ Training draußen</button>`;
+    view.innerHTML = `${progTop('Deine Entwicklung')}${seg}<div class="hero hero-rest"><span class="tag">Noch leer</span><h2 class="h-display h-xl" style="margin:14px 0 8px">Erste Einheit<br>zählt.</h2><p class="muted" style="margin:0">Nach deinem ersten Training siehst du hier alle Trainings, Kurven, Bestwerte und dein Wochenvolumen.</p></div><button class="btn btn-sm btn-ghost section" id="outAdd">+ Ausdauer</button>`;
     bindTop(); bindSeg(); $('#outAdd').onclick = () => outdoorSheet(); return;
   }
   if (progTab === 'trainings') { renderTrainings(sessions, seg); bindSeg(); return; }
@@ -1772,7 +2518,7 @@ function renderTrainings(sessions, seg) {
   view.innerHTML = `
     ${progTop(`${sessions.length} Trainings`)}
     ${seg}
-    <button class="btn btn-sm btn-ghost" id="outAdd" style="margin-bottom:4px">+ Training draußen</button>
+    <button class="btn btn-sm btn-ghost" id="outAdd" style="margin-bottom:4px">+ Ausdauer</button>
     ${[...byWeek.entries()].map(([k, list]) => {
       const from = new Date(k), to = new Date(k); to.setDate(to.getDate() + 6);
       const label = k === thisWeek ? 'Diese Woche' : k === thisWeek - 7 * 86400000 ? 'Letzte Woche' : `KW ${kw(from)}`;
@@ -1797,7 +2543,7 @@ function renderTrainings(sessions, seg) {
 function sessionSheet(id) {
   const s = db.sessions().find(x => x.id === id);
   if (!s) return;
-  if (s.outdoor) return outdoorSheet(id);
+  if (s.outdoor) return s.track ? trackDetailSheet(id) : outdoorSheet(id);
   const sets = s.entries.flatMap(e => e.sets.filter(isWork));
   const rests = sets.map(x => x.rest).filter(Boolean);
   const avgRest = rests.length ? rests.reduce((a, b) => a + b, 0) / rests.length : null;
@@ -3496,8 +4242,9 @@ function tabOrderSheet() {
 
 // ---------- Home anordnen ----------
 const HOME_BLOCKS = [
-  { k: 'hero', label: 'Heutiges Training', hint: 'Plan, Start-Knopf, Ruhetag', fixed: true },
+  { k: 'hero', label: 'Heutiges Training', hint: 'Plan, Start-Knopf, Ruhetag – ein laufendes Training erscheint immer' },
   { k: 'quick', label: 'Schnellstart', hint: 'Freies Training, andere Einheit, draußen' },
+  { k: 'trainplan', label: 'Trainingsplan', hint: 'was heute und morgen ansteht – Coach, eigene Pläne, draußen' },
   { k: 'myplans', label: 'Meine Pläne', hint: 'deine Pläne zum spontanen Starten', feature: () => myPlans().length > 0, off: 'erscheint, sobald du einen eigenen Plan erstellt hast' },
   { k: 'cycle', label: 'Zyklus', feature: () => !!db.setting('diary') },
   { k: 'meals', label: 'Essen', hint: 'Mahlzeiten-Tagebuch und Beschwerden', feature: () => mealsEnabled() },
@@ -3705,7 +4452,12 @@ function outdoorStatsCard(sessions) {
       ${longest ? `<span class="small muted" style="display:block">Weiteste Strecke: ${distText(a, longest)}</span>` : ''}</div></div>`;
   }).filter(Boolean);
   if (!rows.length) return '';
-  return `<div class="card section"><p class="eyebrow">Draußen · letzte 30 Tage</p>${rows.join('')}</div>`;
+  // Laufkilometer je Woche (letzte 8 Wochen)
+  const ws0 = weekStartOf(todayKey());
+  const wk = Array.from({ length: 8 }, (_, i) => { const a = addDays(ws0, (i - 7) * 7), b = addDays(a, 6); return { a, km: out.filter(s => s.entries[0]?.exId === 'laufen' && keyOf(new Date(s.date)) >= a && keyOf(new Date(s.date)) <= b).reduce((x, s) => x + (s.entries[0].sets[0].km || 0), 0) }; });
+  const mx = Math.max(...wk.map(w => w.km));
+  const bars = mx ? `<p class="eyebrow" style="margin-top:14px">Laufen · km pro Woche</p><div class="km-weeks">${wk.map((w, i) => `<div><span class="small">${w.km ? fmtDec(w.km, 0) : ''}</span><i style="height:${w.km / mx * 100}%" class="${i === 7 ? 'now' : ''}"></i><span class="small muted">${parseKey(w.a).getDate()}.${parseKey(w.a).getMonth() + 1}.</span></div>`).join('')}</div>` : '';
+  return `<div class="card section"><p class="eyebrow">Ausdauer · letzte 30 Tage</p>${rows.join('')}${bars}</div>`;
 }
 
 // ---------- Körperdaten ----------
