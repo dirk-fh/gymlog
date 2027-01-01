@@ -4743,6 +4743,7 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
 }
 // Beim Öffnen immer auf Home starten
 if (location.hash !== '#/home') history.replaceState(null, '', '#/home');
+window.__appLoaded = true; // alle Dateien geladen – Notfall-Anzeige in index.html wartet jetzt länger
 view.innerHTML = '<div class="empty muted">Lädt …</div>';
 const boot = await db.init();
 needsLogin = boot.needsLogin;
@@ -4751,3 +4752,4 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 db.onChange(() => { if ($('#sheet').hidden && route.last !== 'training' && !document.activeElement?.matches('textarea, input')) route(); });
 db.onSync(updateSyncDot);
 route();
+window.__appStarted = true;

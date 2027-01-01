@@ -29,6 +29,35 @@
   </nav>
   <div id="sheet" class="sheet" hidden></div>
   <div id="toast" class="toast" hidden></div>
+  <script>
+    // Notfall-Anzeige: Startet die App nicht (z. B. Datei fehlt oder ist noch alt), kommt statt
+    // eines schwarzen Bildschirms ein Hinweis mit Knopf zum Neuladen ohne Zwischenspeicher.
+    (function () {
+      var errs = [];
+      function show() {
+        if (window.__appStarted || document.getElementById('bootfail')) return;
+        var v = document.getElementById('view'); if (!v) return;
+        v.innerHTML = '<div id="bootfail" style="padding:48px 24px;color:#eee;font:15px/1.5 system-ui,sans-serif">' +
+          '<h2 style="font-size:22px;margin:0 0 10px">Die App konnte nicht starten</h2>' +
+          '<p style="color:#aaa;margin:0 0 14px">Meist ist beim Hochladen eine Datei vergessen worden oder noch eine alte Version online. Bitte alle geänderten Dateien zusammen hochladen und kurz warten.</p>' +
+          (errs.length ? '<pre style="white-space:pre-wrap;background:#222;color:#e9a;padding:10px;border-radius:8px;font-size:12px">' + errs.join('\n').replace(/</g, '&lt;') + '</pre>' : '') +
+          '<button id="bootreload" style="margin-top:14px;padding:12px 18px;border-radius:12px;border:0;background:#d8e86a;color:#121110;font-weight:600">Neu laden</button></div>';
+        document.getElementById('bootreload').onclick = function () {
+          var jobs = [];
+          if (navigator.serviceWorker) jobs.push(navigator.serviceWorker.getRegistrations().then(function (rs) { return Promise.all(rs.map(function (r) { return r.unregister(); })); }));
+          if (window.caches) jobs.push(caches.keys().then(function (ks) { return Promise.all(ks.map(function (k) { return caches.delete(k); })); }));
+          Promise.all(jobs).catch(function () {}).then(function () { location.reload(); });
+        };
+      }
+      window.addEventListener('error', function (e) {
+        var t = e.target;
+        if (t && t !== window && (t.src || t.href)) errs.push('Nicht geladen: ' + (t.src || t.href).split('/').pop());
+        else if (e.message) errs.push(e.message);
+        setTimeout(show, 1500);
+      }, true);
+      setTimeout(function () { if (window.__appLoaded) setTimeout(show, 20000); else show(); }, 8000);
+    })();
+  </script>
   <script type="module" src="app.js"></script>
 </body>
 </html>

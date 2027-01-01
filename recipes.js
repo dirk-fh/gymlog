@@ -737,3 +737,171 @@ export async function buildRecipePdf(r, imageSrc, servings = null) {
 }
 
 export const pdfFileName = r => `${(r.title || 'Rezept').replace(/[^\wäöüÄÖÜß -]+/g, '').trim().replace(/\s+/g, '_').slice(0, 60) || 'Rezept'}.pdf`;
+
+// ---------- Rezept aus Fotos/Screenshots (Texterkennung im Browser) ----------
+// Tesseract.js liest den Text direkt auf dem Gerät – das Bild wird nirgends hochgeladen.
+// Beim ersten Mal lädt der Browser das Lese-Werkzeug und die deutsche Sprachdatei (einige MB) und merkt sie sich.
+const TESS = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.esm.min.js';
+async function imageToCanvas(file, max = 2200) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((ok, bad) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => bad(new Error('Bild konnte nicht geöffnet werden')); i.src = url; });
+    const f = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * f); c.height = Math.round(img.naturalHeight * f);
+    const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+    return c;
+  } finally { URL.revokeObjectURL(url); }
+}
+// Liefert Zeilen { text, h (Schrifthöhe), p (Absatz-Nr.) } aller Bilder in Reihenfolge
+export async function ocrImages(files, onProgress = () => {}) {
+  onProgress(4, 'Lese-Werkzeug wird geladen …');
+  const mod = await import(TESS); const T = mod.default || mod;
+  let cur = 0;
+  const worker = await T.createWorker('deu', 1, { logger: m => {
+    if (m.status === 'recognizing text') onProgress(30 + (cur + m.progress) / files.length * 62, files.length > 1 ? `Bild ${cur + 1} von ${files.length} wird gelesen …` : 'Text wird erkannt …');
+    else if (/load|initializ/i.test(m.status || '')) onProgress(Math.min(28, 6 + (m.progress || 0) * 22), 'Sprachdaten werden geladen …');
+  } });
+  const lines = []; let para = 0;
+  try {
+    for (cur = 0; cur < files.length; cur++) {
+      const canvas = await imageToCanvas(files[cur]);
+      const { data } = await worker.recognize(canvas);
+      for (const p of data.paragraphs || []) {
+        para++;
+        for (const l of p.lines || []) lines.push({ text: l.text.replace(/\s+/g, ' ').trim(), h: l.bbox ? l.bbox.y1 - l.bbox.y0 : 0, p: para, conf: l.confidence });
+      }
+      para += 100; // neues Bild = neuer Abschnitt
+    }
+  } finally { await worker.terminate(); }
+  return lines.filter(l => l.text);
+}
+// Erkannte Textzeilen in ein Rezept umwandeln (Überschriften „Zutaten“ / „Zubereitung“, sonst nach Mustern)
+export function parseRecipeText(input) {
+  const lines = input.map(l => typeof l === 'string' ? { text: l, h: 0, p: 0 } : l)
+    .map(l => ({ ...l, text: String(l.text).replace(/[|]/g, 'l').replace(/\s+/g, ' ').trim() }))
+    .filter(l => l.text && /[A-Za-zÄÖÜäöüß0-9½¼¾]/.test(l.text) && !(l.conf != null && l.conf < 35 && l.text.length < 4));
+  const norm = t => t.toLowerCase().replace(/[^a-zäöüß0-9]/g, '');
+  const isIngHead = l => l.text.length <= 40 && /^(zutaten|zutatenliste|ingredients|dasbrauchstdu|dubrauchst|einkaufsliste)/.test(norm(l.text));
+  const isStepHead = l => l.text.length <= 40 && /^(zubereitung|anleitung|sogehts|sogeht|instructions|method|directions|arbeitsschritte|zubereitungsschritte)/.test(norm(l.text)) && !/\d+\s*(min|std)/i.test(l.text);
+  const r = { ...newRecipe() };
+  // Eckdaten aus einzelnen Zeilen
+  for (const l of lines) {
+    const t = l.text;
+    let m;
+    if (!r.servings && (m = t.match(/(\d+(?:\s*[-–]\s*\d+)?)\s*(portionen|portion|personen|person|stück|stuck)\b/i))) r.servings = `${m[1]} ${m[2]}`;
+    if (!r.prep && (m = t.match(/(?:vorbereitung|arbeitszeit|zubereitungszeit|zubereitung)\s*:?\s*(ca\.?\s*)?(\d+[^,;|]*?(?:min|std|h)\.?)/i))) r.prep = (m[1] || '') + m[2];
+    if (!r.cook && (m = t.match(/(?:koch|back|gar|ruhe)zeit\s*:?\s*(ca\.?\s*)?(\d+[^,;|]*?(?:min|std|h)\.?)/i))) r.cook = (m[1] || '') + m[2];
+    if (!r.total && (m = t.match(/(?:gesamt(?:zeit)?)\s*:?\s*(ca\.?\s*)?(\d+[^,;|]*?(?:min|std|h)\.?)/i))) r.total = (m[1] || '') + m[2];
+  }
+  const iIng = lines.findIndex(isIngHead), iSteps = lines.findIndex(isStepHead);
+  const isAmountLine = t => AMOUNT_RE.test(t) && t.length <= 70 || /^(etwas|prise|salz|pfeffer|öl|olivenöl|butter)\b/i.test(t) && t.length <= 40;
+  const isFact = t => /(portion|person|min\b|minuten|std\b|kcal|kalorien|schwierigkeit)/i.test(t) && t.length < 50;
+  let ingLines = [], stepLines = [], headEnd;
+  if (iIng >= 0 || iSteps >= 0) {
+    const heads = [iIng, iSteps].filter(i => i >= 0).sort((a, b) => a - b);
+    headEnd = heads[0];
+    const until = i => Math.min(...heads.filter(x => x > i), lines.length);
+    if (iIng >= 0) ingLines = lines.slice(iIng + 1, until(iIng));
+    if (iSteps >= 0) stepLines = lines.slice(iSteps + 1, until(iSteps));
+    // Zubereitung ohne Überschrift nach den Zutaten: lange Sätze am Ende der Zutatenliste sind Schritte
+    if (iSteps < 0 && ingLines.length) { const k = ingLines.findIndex((l, j) => j > 1 && !isAmountLine(l.text) && l.text.length > 45); if (k > 0) { stepLines = ingLines.slice(k); ingLines = ingLines.slice(0, k); } }
+    if (iIng < 0) { ingLines = lines.slice(0, iSteps).filter(l => isAmountLine(l.text)); headEnd = Math.min(headEnd, lines.findIndex(l => isAmountLine(l.text)) >= 0 ? lines.findIndex(l => isAmountLine(l.text)) : headEnd); }
+  } else {
+    // Ohne Überschriften: Mengen-Zeilen sind Zutaten, lange Sätze danach Schritte
+    const firstIng = lines.findIndex(l => isAmountLine(l.text));
+    headEnd = firstIng >= 0 ? firstIng : Math.min(3, lines.length);
+    for (const l of lines.slice(headEnd)) {
+      if (!stepLines.length && (isAmountLine(l.text) || (l.text.length < 40 && /:$/.test(l.text)) || (l.text.length < 30 && !/[.!?]$/.test(l.text)))) ingLines.push(l);
+      else if (l.text.length > 2) stepLines.push(l);
+    }
+  }
+  // Titel: größte Schrift im Kopf (ohne Eckdaten), sonst erste sinnvolle Zeile
+  const head = lines.slice(0, Math.max(0, headEnd)).filter(l => !isFact(l.text) && l.text.length >= 3);
+  if (head.length) {
+    const maxH = Math.max(...head.map(l => l.h || 0));
+    const t = maxH ? head.filter(l => l.h >= maxH * 0.8) : [head[0]];
+    r.title = t.slice(0, 2).map(l => l.text).join(' ').replace(/[.:]$/, '');
+    const rest = head.filter(l => !t.includes(l) && l.text.length > 25);
+    if (rest.length) r.intro = joinLines(rest.map(l => l.text));
+  }
+  if (r.title) r.title = r.title.charAt(0).toUpperCase() + r.title.slice(1);
+  // Zutaten mit Gruppen („Für den Teig:“)
+  const groups = []; let cur = null;
+  for (const l of ingLines) {
+    const t = l.text.replace(/^[•·\-–*□○◦]\s*/, '');
+    if (isStepHead(l)) break;
+    if (/:$/.test(t) && !/^\d/.test(t) || (/^für\s/i.test(t) && !AMOUNT_RE.test(t) && t.length < 40)) { cur = { name: t.replace(/:$/, ''), items: [] }; groups.push(cur); continue; }
+    if (!cur) { cur = { name: '', items: [] }; groups.push(cur); }
+    const last = cur.items[cur.items.length - 1];
+    // Umbrochene Zeile: beginnt klein und hat keine Menge
+    if (last && /^[a-zäöü(]/.test(t) && !AMOUNT_RE.test(t)) cur.items[cur.items.length - 1] = `${last} ${t}`;
+    else cur.items.push(t);
+  }
+  r.groups = groups.filter(g => g.items.length);
+  // Schritte: Nummern beginnen einen neuen Schritt, sonst neue Absätze
+  const numbered = stepLines.filter(l => /^(schritt\s*)?\d{1,2}\s*[.):]\s*|^\d{1,2}\s+[A-ZÄÖÜ]/i.test(l.text)).length >= 2;
+  const steps = []; let st = null, lastP = null;
+  for (const l of stepLines) {
+    const m = l.text.match(/^(?:schritt\s*)?(\d{1,2})\s*[.):]?\s+(.*)$/i);
+    if (numbered && m && (/[.):]/.test(l.text.slice(0, 4)) || /^[A-ZÄÖÜ]/.test(m[2]) || /^schritt/i.test(l.text))) { st = []; steps.push(st); if (m[2]) st.push(m[2]); }
+    else if (!numbered && (st === null || l.p !== lastP)) { st = [l.text]; steps.push(st); }
+    else { if (!st) { st = []; steps.push(st); } st.push(l.text); }
+    lastP = l.p;
+  }
+  r.steps = steps.map(s => ({ title: '', text: joinLines(s) })).filter(s => s.text.length > 2);
+  if (r.steps.length) { const sp = splitRemarks(r.steps); r.steps = sp.steps; if (sp.remark) r.remark = sp.remark; }
+  r.found = !!(r.groups.length || r.steps.length);
+  return r;
+}
+
+// ---------- Einkaufsliste aus geplanten Gerichten ----------
+// dishes: [{ recipe, factor, label }] → zusammengefasste Liste nach Bereichen im Laden
+const UNIT_NORM = { kg: ['g', 1000], g: ['g', 1], mg: ['g', 0.001], Gramm: ['g', 1], Kilogramm: ['g', 1000], l: ['ml', 1000], Liter: ['ml', 1000], ml: ['ml', 1], Milliliter: ['ml', 1], cl: ['ml', 10], dl: ['ml', 100],
+  EL: ['EL', 1], Esslöffel: ['EL', 1], Tbsp: ['EL', 1], tbsp: ['EL', 1], TL: ['TL', 1], Teelöffel: ['TL', 1], tsp: ['TL', 1], 'Stück': ['', 1], 'Stk.': ['', 1],
+  'Pck.': ['Pck.', 1], 'Pkt.': ['Pck.', 1], Päckchen: ['Pck.', 1], Packung: ['Pck.', 1], Packungen: ['Pck.', 1], Msp: ['Msp.', 1] };
+const SHOP_AREAS = [
+  ['Obst & Gemüse', /(apfel|äpfel|banane|birne|zitrone|limette|orange|beere|tomate|gurke|paprika|zwiebel|knoblauch|karotte|möhre|kartoffel|süßkartoffel|salat|spinat|zucchini|aubergine|brokkoli|blumenkohl|kohl|lauch|porree|sellerie|pilz|champignon|avocado|ingwer|chili|peperoni|kräuter|petersilie|basilikum|schnittlauch|koriander|dill|minze|rucola|mais|erbse|bohne|kürbis|fenchel|radieschen|rote bete|frühlingszwiebel|schalotte|mango|ananas|traube|rosmarin|thymian)/i],
+  ['Fleisch & Fisch', /(hähnchen|huhn|hühn|pute|rind|schwein|hack|speck|schinken|wurst|salami|chorizo|lachs|thunfisch|garnele|fisch|filet|steak|lamm|kalb|bacon)/i],
+  ['Kühlregal', /(milch|sahne|schmand|crème|creme fraiche|quark|joghurt|butter|käse|parmesan|mozzarella|feta|ricotta|mascarpone|frischkäse|ei\b|eier|eigelb|eiweiß|tofu|hefe|blätterteig|pizzateig)/i],
+  ['Brot & Backen', /(mehl|zucker|backpulver|natron|vanille|kakao|schokolade|brot|brötchen|toast|tortilla|wrap|puderzucker|stärke|gelatine|mandel|nuss|nüsse|haselnuss|walnuss|rosine|haferflocken|honig|ahornsirup)/i],
+  ['Nudeln, Reis & Konserven', /(nudel|pasta|spaghetti|penne|tagliatelle|lasagne|gnocchi|spätzle|reis|risotto|couscous|bulgur|quinoa|linsen|kichererbse|dose|passata|tomatenmark|gehackte tomaten|kokosmilch|brühe|fond|bouillon)/i],
+  ['Gewürze, Öl & Saucen', /(salz|pfeffer|paprikapulver|curry|kreuzkümmel|kümmel|zimt|muskat|oregano|gewürz|öl\b|olivenöl|essig|balsamico|senf|ketchup|sojasauce|sojasoße|worcester|tabasco|sambal|lorbeer|chiliflocken)/i],
+];
+// Prüfreihenfolge: Konserven & Gewürze zuerst („gehackte Tomaten“, „Kokosmilch“, „Paprikapulver“), Obst & Gemüse zuletzt
+const AREA_CHECK = [4, 5, 1, 2, 3, 0];
+const STAPLE = /^(salz|pfeffer|wasser|öl|olivenöl|sonnenblumenöl|rapsöl|zucker|salz und pfeffer|pfeffer und salz|eiswasser|warmes wasser|kaltes wasser)$/i;
+const shopKey = name => String(name).toLowerCase().replace(/\([^)]*\)/g, ' ').split(/,| zum | für | nach /)[0]
+  .replace(/\b(frisch|frische|frischer|frisches|gehackt|gehackte|gewürfelt|gerieben|geriebener|fein|grob|klein|groß|große|mittelgroß|mittelgroße|tk|bio|optional|evtl\.?|ca\.?)\b/g, ' ')
+  .replace(/\s+/g, ' ').trim().replace(/(n|en|e|s)$/, '');
+export function buildShoppingList(dishes) {
+  const map = new Map();
+  for (const d of dishes) {
+    for (const g of d.recipe.groups || []) for (const line of g.items || []) {
+      const p = scaleIngredient(line, d.factor || 1), raw = splitIngredient(line);
+      const name = (p.name || raw.name || String(line)).trim(); if (!name) continue;
+      const key = shopKey(name) || name.toLowerCase();
+      const e = map.get(key) || { key, name, qty: {}, free: false, from: new Set() };
+      e.from.add(d.label);
+      const n = raw.qty ? raw.qty[raw.qty.length - 1] * (d.factor || 1) : null;
+      const [u, f] = UNIT_NORM[raw.unit] || [SINGULAR[raw.unit] || raw.unit || '', 1];
+      if (n != null && isFinite(n)) e.qty[u] = (e.qty[u] || 0) + n * f; else e.free = true;
+      map.set(key, e);
+    }
+  }
+  const fmtAmount = (v, u) => {
+    if (u === 'g' && v >= 1000) return `${String(Math.round(v / 100) / 10).replace('.', ',')} kg`;
+    if (u === 'ml' && v >= 1000) return `${String(Math.round(v / 100) / 10).replace('.', ',')} l`;
+    if (u === 'g' || u === 'ml') return `${Math.round(v / (v >= 100 ? 10 : 5)) * (v >= 100 ? 10 : 5) || Math.round(v)} ${u}`;
+    const r = Math.round(v * 4) / 4, w = Math.floor(r), fr = { 0.25: '¼', 0.5: '½', 0.75: '¾' }[r - w] || '';
+    const num = w ? `${w}${fr ? ` ${fr}` : ''}` : fr || String(r);
+    const unit = u && r > 1 ? (PLURAL[u] || u) : u;
+    return `${num}${unit ? ` ${unit}` : ''}`;
+  };
+  const items = [...map.values()].map(e => {
+    const parts = Object.entries(e.qty).map(([u, v]) => fmtAmount(v, u));
+    return { key: e.key, name: e.name.charAt(0).toUpperCase() + e.name.slice(1), amount: parts.join(' + '), from: [...e.from],
+      area: STAPLE.test(e.key) || STAPLE.test(e.name) ? 'Vorrat (meist da)' : (AREA_CHECK.map(i => SHOP_AREAS[i]).find(([, re]) => re.test(e.name))?.[0] || 'Sonstiges') };
+  });
+  const order = [...SHOP_AREAS.map(a => a[0]), 'Sonstiges', 'Vorrat (meist da)'];
+  return order.map(a => ({ area: a, items: items.filter(i => i.area === a).sort((x, y) => x.name.localeCompare(y.name, 'de')) })).filter(g => g.items.length);
+}
