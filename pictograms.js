@@ -86,11 +86,14 @@ export const PICTOS = {
   kh_schulter: H(32, 18) + B('M32 24v22M26 27l-8-6v-9M38 27l8-6v-9M32 46l-5 2v8M32 46l5 2v8') + DB(18, 10) + DB(46, 10),
   military: E('M6 10h52M9 4v12M55 4v12') + H(32, 21) + B('M32 27v16M27 29l-7-6v-12M37 29l7-6v-12M32 43l-5 5v8M32 43l5 5v8'),
   reverse_fly: E('M24 8h16v34M10 17v12M54 17v12') + H(32, 13) + B('M32 19v21M27 22l-16 1M37 22l16 1M32 40l-6 6v8M32 40l6 6v8'),
-  face_pulls: E('M58 6v50M58 14L42 13') + H(28, 12) + B('M28 18v18M28 36l-4 10v8M28 36l4 10v8M28 21l9 0 5-8M28 22l8 3'),
+  // Face Pulls: Kabelzugturm mit Seil auf Gesichtshöhe, Ellbogen hoch und nach hinten, Seil zum Gesicht ziehen
+  face_pulls: E('M6 4v52M2 56h10M6 14h3') + EC(11, 14, 2.2) + E('M13 14H30') + B('M41 18l1 18M42 36l-5 9v10M42 36l5 9v10M41 21l8-6-19-1') + H(41, 12) + `<path class="arrow" d="M21 24h9M27 21l3 3-3 3"/>`,
   frontheben: H(26, 10) + B('M26 16v19M26 19h17M26 35l-3 10v10M26 35l3 10v10') + E('M46 15v8M43 15h6M43 23h6'),
   // Arme
   lh_curls: H(30, 9) + B('M30 15v19M30 18v10l11-8M30 34l-3 10v11M30 34l3 10v11') + EC(42, 19, 5),
   hammer: H(30, 9) + B('M30 15v19M30 18v10l11-8M30 34l-3 10v11M30 34l3 10v11') + E('M42 12v13M39 12h6M39 25h6'),
+  // Schrägbankcurls: rückwärts auf der Schrägbank, Arm hängt senkrecht hinter dem Körper
+  schraeg_curls: E('M10 8l22 34h16M40 42v12M32 54h16') + B('M21 18l12 21h13l4 15M23 21v22') + DB(23, 47) + H(18, 12),
   scott: E('M26 26l13 13M30 46v10M20 46h20') + H(20, 14) + B('M21 20v20h10M23 23l13 12 8-10') + EC(46, 22, 4),
   french: E('M8 46h36M14 46v8M38 46v8') + H(12, 39) + B('M17 42h20M25 41V27l-9-3M37 42l8 3 2 9') + EC(14, 22, 5),
   trizeps_ueberkopf: E('M8 56V4M8 40L25 9') + H(29, 19) + B('M32 25v20M32 27l3-17-9-2M32 45l-4 10M32 45l4 10'),

@@ -5,7 +5,7 @@ import { FLOW, CYCLE_COMPLAINTS, MEAL_COMPLAINTS, MEALS, normDay, hasEntry, PHAS
 import { GOALS, LEVELS, WEEKDAYS, generatePlan, recommend, exerciseTargets, fmtKg, e1rm, exerciseById, plateau } from './coach.js';
 import * as db from './store.js';
 import { RUN_TYPES, RACE_DISTS, distLabel, fmtPace, fmtDur, parseDur, runZones, zoneTarget, thresholdPace, thresholdHr, predictSec, hrBounds, buildRunPlan, planWeeks, parseTrack, decodePoly, zoneSeconds } from './run.js';
-import { newRecipe, parseImport, parsePdf, scaleIngredient, baseServings, normalizeRecipe, groupsToText, textToGroups, stepsToText, textToSteps, shrinkImage as shrinkRecipeImage, buildRecipePdf, pdfFileName, recipeMinutes, recipeDiet, recipeHas, DIETS, AVOID, favList, stepWithAmounts, stepGroups, groupsFromOutline } from './recipes.js';
+import { newRecipe, parseImport, parsePdf, scaleIngredient, baseServings, normalizeRecipe, groupsToText, textToGroups, stepsToText, textToSteps, shrinkImage as shrinkRecipeImage, buildRecipePdf, pdfFileName, recipeMinutes, recipeDiet, recipeHas, DIETS, AVOID, favList, stepWithAmounts, stepGroups, groupsFromOutline, ocrImages, parseRecipeText, buildShoppingList } from './recipes.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
@@ -1465,7 +1465,7 @@ function renderTraining() {
     const { ei, si, f } = inp.dataset;
     const old = s.entries[ei].sets[si][f];
     s.entries[ei].sets[si][f] = inp.value === '' ? '' : Number(inp.value.replace(',', '.'));
-    if (f === 'w') carryWeight(ei, si, old);
+    carryValue(ei, si, old, f);
     db.saveSession(s);
   };
   // iPhone: Nach dem Tippen bleibt ein „Rückgängig“-Speicher am Eingabefeld hängen. Schüttelt man das
@@ -1475,15 +1475,15 @@ function renderTraining() {
     const inp = e.target.closest('input[data-f]'); if (!inp) return;
     const fresh = inp.cloneNode(); fresh.value = inp.value; inp.replaceWith(fresh);
   });
-  // Gewicht gilt auch für die folgenden, noch offenen Arbeitssätze mit demselben bisherigen Gewicht
-  const carryWeight = (ei, si, old) => {
+  // Gewicht, Wiederholungen und Haltezeit gelten auch für die folgenden, noch offenen Arbeitssätze mit demselben bisherigen Wert
+  const carryValue = (ei, si, old, f) => {
     const sets = s.entries[ei].sets; const cur = sets[si];
-    if (cur.warm || cur.w === '' || cur.w == null) return;
+    if (cur.warm || cur[f] === '' || cur[f] == null) return;
     for (let j = Number(si) + 1; j < sets.length; j++) {
       const x = sets[j];
-      if (x.done || x.warm || String(x.w) !== String(old)) continue;
-      x.w = cur.w;
-      const el = $(`input[data-ei="${ei}"][data-si="${j}"][data-f="w"]`); if (el) el.value = x.w;
+      if (x.done || x.warm || String(x[f] ?? '') !== String(old ?? '')) continue;
+      x[f] = cur[f];
+      const el = $(`input[data-ei="${ei}"][data-si="${j}"][data-f="${f}"]`); if (el) el.value = x[f];
     }
   };
   blocks.onclick = e => {
@@ -1497,7 +1497,7 @@ function renderTraining() {
       const cur = Number(set[f]) || 0; const old = set[f];
       set[f] = Math.max(0, Math.round((cur + (a === 'inc' ? step : -step)) * 100) / 100);
       $(`input[data-ei="${ei}"][data-si="${si}"][data-f="${f}"]`).value = set[f];
-      if (f === 'w') carryWeight(ei, si, old);
+      carryValue(ei, si, old, f);
       db.saveSession(s);
     } else if (a === 'done') {
       const set = entry.sets[si];
@@ -1773,7 +1773,7 @@ function renderUebungen() {
     }).join('') + `<button class="ex-card add" id="addcustom"><div style="text-align:center">${ICON.plus}<div class="small" style="margin-top:6px">Eigene Übung</div></div></button>`;
     $$('#exgrid [data-id]').forEach(b => b.onclick = () => exerciseSheet(b.dataset.id));
     $$('#exgrid [data-fav]').forEach(b => b.onclick = () => { toggleFavEx(b.dataset.fav); draw(); });
-    $('#addcustom').onclick = customExerciseSheet;
+    $('#addcustom').onclick = () => customExerciseSheet();
   };
   renderUebungen.draw = draw;
   $('#q').oninput = e => { exQuery = e.target.value; draw(); };
@@ -1889,7 +1889,12 @@ function exercisePicker(onPick, exclude = [], cta = 'Hinzufügen', single = fals
           return `<button class="pick ${n ? 'on' : ''}" data-id="${e.id}">${img(e)}<span class="pick-n">${n || ''}</span>${r !== null && r < 90 ? `<span class="pick-rec" style="background:${recColor(r)}" title="Hauptmuskel zu ${r} % erholt">${r} %</span>` : ''}
             <span class="pick-name">${favs.includes(e.id) ? '<span class="lime">★</span> ' : ''}${esc(e.name)}</span>
             <span class="pick-cur">${cur ? `<b>${esc(cur.main)}</b> ${esc(cur.sub)}` : '<span class="muted">Noch nicht gemacht</span>'}</span></button>`;
-        }).join('');
+        }).join('') + `<button class="pick pick-add" id="pcustom">${ICON.plus}<span class="pick-name">Eigene Übung anlegen</span><span class="pick-cur muted">${q ? `„${esc($('#pq', body).value.trim())}“ fehlt?` : 'Fehlt eine Übung?'}</span></button>`;
+      $('#pcustom', body).onclick = () => customExerciseSheet(id => {
+        // Neue Übung direkt übernehmen: einzeln sofort, sonst zur Auswahl hinzufügen
+        if (single) { closeSheet(); onPick([id]); return; }
+        closeSheet(); onPick([...picked, id]);
+      }, $('#pq', body).value.trim());
       $$('#plist [data-id]', body).forEach(b => b.onclick = () => {
         if (single) { closeSheet(); onPick([b.dataset.id]); return; }
         const i = picked.indexOf(b.dataset.id);
@@ -1904,15 +1909,15 @@ function exercisePicker(onPick, exclude = [], cta = 'Hinzufügen', single = fals
   });
 }
 
-function customExerciseSheet() {
+function customExerciseSheet(onSaved = null, preName = '') {
   openSheet(`<div class="sheet-grip"></div><h2 class="h-display h-lg" style="margin-bottom:14px">Eigene Übung</h2>
-    <div class="field"><label for="cn">Name</label><input id="cn" class="input" placeholder="Hip Thrust" maxlength="40" autocomplete="off"></div>
+    <div class="field"><label for="cn">Name</label><input id="cn" class="input" placeholder="Hip Thrust" maxlength="40" autocomplete="off" value="${esc(preName ? preName.charAt(0).toUpperCase() + preName.slice(1) : '')}"></div>
     <div class="field"><label for="cg">Muskelgruppe</label><select id="cg" class="select">${Object.entries(GROUPS).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('')}</select></div>
     <div class="field"><label>Art</label><div class="seg" id="ct"><button class="on" data-v="kraft">Kraft</button><button data-v="cardio">Cardio</button></div></div>
     <div class="field"><label>Kleinster Gewichtssprung</label><div class="seg" id="cs"><button data-v="1">1 kg</button><button class="on" data-v="2.5">2,5 kg</button><button data-v="5">5 kg</button></div></div>
     <div class="field"><label>Foto vom Gerät (optional)</label><input type="file" id="cp" accept="image/*" capture="environment" class="small"></div>
     <div class="err" id="cerr"></div>
-    <button class="btn btn-lime btn-block" id="csave">Speichern</button>`, body => {
+    <button class="btn btn-lime btn-block" id="csave">${onSaved ? 'Speichern und hinzufügen' : 'Speichern'}</button>`, body => {
     let type = 'kraft', step = 2.5, photo = null;
     $$('#ct button', body).forEach(b => b.onclick = () => { type = b.dataset.v; $$('#ct button', body).forEach(x => x.classList.toggle('on', x === b)); });
     $$('#cs button', body).forEach(b => b.onclick = () => { step = Number(b.dataset.v); $$('#cs button', body).forEach(x => x.classList.toggle('on', x === b)); });
@@ -1922,8 +1927,11 @@ function customExerciseSheet() {
       const name = $('#cn', body).value.trim();
       if (!name) { $('#cerr', body).textContent = 'Gib einen Namen ein.'; return; }
       const group = $('#cg', body).value;
-      db.addCustomExercise({ id: 'c_' + db.uid(), name, group: type === 'cardio' ? 'cardio' : group, type, step, photo, custom: true });
-      closeSheet(); toast('Übung gespeichert'); renderUebungen();
+      const id = 'c_' + db.uid();
+      db.addCustomExercise({ id, name, group: type === 'cardio' ? 'cardio' : group, type, step, photo, custom: true });
+      toast('Übung gespeichert');
+      if (onSaved) { onSaved(id); return; }
+      closeSheet(); renderUebungen();
     };
   });
 }
@@ -3041,6 +3049,9 @@ const RICON = {
   star: '<svg class="ico" viewBox="0 0 24 24"><path d="M12 3.8l2.5 5.2 5.7.8-4.1 4 1 5.6-5.1-2.7-5.1 2.7 1-5.6-4.1-4 5.7-.8z"/></svg>',
   share: '<svg class="ico" viewBox="0 0 24 24"><path d="M12 15V4M8 8l4-4 4 4M6 12v7a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-7"/></svg>',
   filter: '<svg class="ico" viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg>',
+  cook: '<svg class="ico" viewBox="0 0 24 24"><path d="M7 14a4 4 0 1 1 2.2-7.4A4 4 0 0 1 17 7a3.5 3.5 0 1 1 0 7v5H7zM7 17h10"/></svg>',
+  cart: '<svg class="ico" viewBox="0 0 24 24"><path d="M3.5 4.5h2.2l2 10.5h10l1.8-7.5H7"/><circle cx="9.5" cy="19" r="1.4"/><circle cx="16.5" cy="19" r="1.4"/></svg>',
+  camera: '<svg class="ico" viewBox="0 0 24 24"><path d="M4 8h3l1.5-2.5h7L17 8h3v11H4z"/><circle cx="12" cy="13.5" r="3.5"/></svg>',
 };
 
 async function loadRecipes(force = false) {
@@ -3137,7 +3148,7 @@ function renderRezepte() {
     ${af.length ? `<div class="chip-row wrap r-active">${af.map(([k, l]) => `<button class="chip on" data-rf="${esc(k)}" aria-label="Filter ${esc(l)} entfernen">${esc(l)} ✕</button>`).join('')}</div>` : ''}
     <div class="stack" id="rlist">${shown.map(recipeCardHtml).join('') || (list.length
       ? '<p class="muted small" style="text-align:center;padding:24px 0">Nichts gefunden.</p>'
-      : `<div class="empty"><div class="r-empty-ic">${RICON.book}</div><h2 class="h-display h-lg">Eure Rezeptsammlung</h2><p class="muted">Füge Links von Rezeptseiten ein – die App macht daraus ein Rezept im einheitlichen Layout. Eigene PDFs kannst du direkt hochladen.</p><button class="btn btn-lime" id="radd2">${ICON.plus} Erstes Rezept hinzufügen</button></div>`)}</div>`;
+      : `<div class="empty"><div class="r-empty-ic">${RICON.book}</div><h2 class="h-display h-lg">Eure Rezeptsammlung</h2><p class="muted">Füge Links von Rezeptseiten ein – die App macht daraus ein Rezept im einheitlichen Layout. Eigene PDFs, Fotos aus dem Kochbuch und Screenshots kannst du direkt hochladen.</p><button class="btn btn-lime" id="radd2">${ICON.plus} Erstes Rezept hinzufügen</button></div>`)}</div>`;
   bindTop(); bindRecipeSeg(); bindRegroup();
   const rq = $('#rq');
   rq.oninput = () => { recipeQuery = rq.value; const pos = rq.selectionStart; renderRezepte(); const n = $('#rq'); n.focus(); n.setSelectionRange(pos, pos); };
@@ -3235,12 +3246,21 @@ const slotLabel = s => (PLAN_SLOTS.find(x => x[0] === s) || PLAN_SLOTS[2])[1];
 const myMealPlan = () => db.setting('mealPlan') || [];
 // Alte Einträge (älter als 8 Wochen) fallen beim Speichern weg
 const saveMealPlan = l => { const cut = addDays(todayKey(), -56); db.setSetting('mealPlan', l.filter(x => x.date >= cut)); };
-const sharedPlan = () => { const from = addDays(todayKey(), -7); return myMealPlan().filter(x => x.date >= from).slice(0, 200).map(({ id, date, slot, rid, text }) => ({ id, date, slot, rid, text })); };
+const sharedPlan = () => { const from = addDays(todayKey(), -7); return myMealPlan().filter(x => x.date >= from).slice(0, 200).map(({ id, date, slot, rid, text, cook }) => ({ id, date, slot, rid, text, ...(cook ? { cook } : {}) })); };
 function mealPlanAll() {
   const theirs = conns().filter(c => granted(c, 'plan')).flatMap(c => (c.data?.plan || []).map(x => ({ ...x, own: false, by: connName(c), byId: c.id })));
   return [...myMealPlan().map(x => ({ ...x, own: true })), ...theirs];
 }
 const planTitle = x => (x.rid && allRecipes().find(r => r.id === x.rid)?.title) || x.text || 'Rezept';
+// Wer kocht: Konto-ID (ich oder eine verbundene Person) oder 'both' – absolut gespeichert, damit es bei allen gleich angezeigt wird
+const planPeopleOf = () => conns().filter(c => granted(c, 'plan') || grants(c, 'plan'));
+function cookLabel(x) {
+  if (!x.cook) return '';
+  if (x.cook === 'both') return 'Gemeinsam';
+  if (x.cook === myId()) return 'Ich';
+  const c = connById(x.cook); return c ? connName(c) : '';
+}
+const cookTag = x => { const l = cookLabel(x); return l ? `<span class="cook-tag ${x.cook === 'both' ? 'both' : x.cook === myId() ? 'me' : ''}" title="kocht: ${esc(l)}">${RICON.cook}${esc(l)}</span>` : ''; };
 const weekStartOf = k => addDays(k, -((parseKey(k).getDay() + 6) % 7));
 function isoWeekNo(k) {
   const thu = addDays(weekStartOf(k), 3); // Donnerstag bestimmt das Jahr der Woche
@@ -3265,6 +3285,7 @@ function renderMealPlan() {
       <button class="mp-wtitle" id="mpNow"><b>${wTitle}</b><span class="small muted">${dShort(ws)} – ${dShort(days[6])} · ${count ? `${count} ${count === 1 ? 'Gericht' : 'Gerichte'}` : 'noch leer'}</span></button>
       <button class="icon-btn" id="mpNext" aria-label="Woche danach">›</button>
     </div>
+    ${shopButtonHtml()}
     <div class="stack">${days.map(k => {
       const items = all.filter(x => x.date === k).sort((a, b) => order(a.slot) - order(b.slot));
       const wd = parseKey(k).toLocaleDateString('de-DE', { weekday: 'long' });
@@ -3273,7 +3294,7 @@ function renderMealPlan() {
           <button class="icon-btn mp-add" data-mp-add="${k}" aria-label="Gericht für ${wd} planen">${ICON.plus}</button></div>
         ${items.length ? items.map(x => `<button class="mp-item" data-mp="${esc(x.id)}" data-own="${x.own ? 1 : ''}">
             <span class="meal-lbl">${slotLabel(x.slot)}</span><span class="ellipsis">${esc(planTitle(x))}</span>
-            ${x.own ? '' : `<span class="li-check other" title="von ${esc(x.by)}">${esc(x.by[0]?.toUpperCase() || '?')}</span>`}
+            ${cookTag(x)}${x.own ? '' : `<span class="li-check other" title="von ${esc(x.by)}">${esc(x.by[0]?.toUpperCase() || '?')}</span>`}
             ${x.rid ? `<span class="mp-rec" title="Rezept">${RICON.book}</span>` : ''}</button>`).join('') : ''}
       </div>`;
     }).join('')}</div>
@@ -3282,6 +3303,8 @@ function renderMealPlan() {
   $('#mpPrev').onclick = () => { planWeek--; renderMealPlan(); };
   $('#mpNext').onclick = () => { planWeek++; renderMealPlan(); };
   $('#mpNow').onclick = () => { if (planWeek) { planWeek = 0; renderMealPlan(); } };
+  $('#shopOpen')?.addEventListener('click', () => shopList() ? shopViewSheet() : shopBuildSheet());
+  $('#shopNew')?.addEventListener('click', () => shopBuildSheet());
   $$('[data-mp-add]').forEach(b => b.onclick = () => planEntrySheet({ date: b.dataset.mpAdd }));
   $$('[data-mp]').forEach(b => b.onclick = () => {
     const x = all.find(i => i.id === b.dataset.mp); if (!x) return;
@@ -3305,7 +3328,7 @@ function foodPlanHomeCard() {
   const dayBlock = (k, label) => {
     const items = ofDay(k);
     return `<div class="fp-day"><div class="fp-dlabel"><b>${label}</b><span class="small muted">${parseKey(k).toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'numeric' })}</span></div>
-      <div class="fp-items">${items.length ? items.map(x => `<button class="fp-item" data-fp="${esc(x.id)}"><span class="meal-lbl">${slotLabel(x.slot)}</span><span class="ellipsis">${esc(planTitle(x))}</span>${x.own ? '' : `<span class="li-check other" title="von ${esc(x.by)}">${esc(x.by[0]?.toUpperCase() || '?')}</span>`}${x.rid ? `<span class="mp-rec">${RICON.book}</span>` : ''}</button>`).join('')
+      <div class="fp-items">${items.length ? items.map(x => `<button class="fp-item" data-fp="${esc(x.id)}"><span class="meal-lbl">${slotLabel(x.slot)}</span><span class="ellipsis">${esc(planTitle(x))}</span>${cookTag(x)}${x.own ? '' : `<span class="li-check other" title="von ${esc(x.by)}">${esc(x.by[0]?.toUpperCase() || '?')}</span>`}${x.rid ? `<span class="mp-rec">${RICON.book}</span>` : ''}</button>`).join('')
         : `<button class="fp-empty" data-fp-add="${k}">${ICON.plus} noch nichts geplant</button>`}</div></div>`;
   };
   return `<div class="section"><div class="section-head"><h2 class="h-display h-md">Essensplan</h2><a class="small muted" href="#/rezepte" id="fpWeek">Woche ›</a></div>
@@ -3332,7 +3355,10 @@ function bindFoodPlanHome(root) {
 // Gericht einplanen oder ändern: Rezept aus der Sammlung oder freier Text
 function planEntrySheet(orig, after) {
   const isNew = !orig.id;
-  let slot = orig.slot || 'dinner', rid = orig.rid || null;
+  let slot = orig.slot || 'dinner', rid = orig.rid || null, cook = orig.cook || null;
+  // „Wer kocht?“ nur, wenn der Wochenplan mit jemandem geteilt ist
+  const pp = planPeopleOf();
+  const cookOpts = pp.length ? [[myId(), 'Ich'], ...pp.map(c => [c.id, connName(c)]), ['both', 'Gemeinsam']] : [];
   const startText = orig.id ? planTitle(orig) : (orig.text || '');
   const recs = allRecipes().filter(r => r.title).sort((a, b) => (isMyFav(b) - isMyFav(a)) || a.title.localeCompare(b.title, 'de'));
   openSheet(`<div class="sheet-grip"></div>
@@ -3340,6 +3366,7 @@ function planEntrySheet(orig, after) {
     <div class="field"><label for="mpText">Was gibt's?</label><input id="mpText" class="input" maxlength="100" value="${esc(startText)}" placeholder="Rezept suchen oder frei eintragen" autocomplete="off"></div>
     <div class="mp-recs" id="mpRecs"></div>
     <div class="field" style="margin-top:12px"><label>Mahlzeit</label><div class="chip-row" style="margin:0">${PLAN_SLOTS.map(([k, l]) => `<button type="button" class="chip ${slot === k ? 'on' : ''}" data-slot="${k}">${l}</button>`).join('')}</div></div>
+    ${cookOpts.length ? `<div class="field"><label>Wer kocht?</label><div class="chip-row" style="margin:0">${cookOpts.map(([k, l]) => `<button type="button" class="chip ${cook === k ? 'on' : ''}" data-cook="${esc(k)}" aria-pressed="${cook === k}">${esc(l)}</button>`).join('')}</div></div>` : ''}
     <div class="field"><label for="mpDate">Tag</label><input id="mpDate" class="input" type="date" value="${esc(orig.date || todayKey())}"></div>
     <div class="err" id="mpErr"></div>
     <button class="btn btn-lime btn-block section" id="mpSave">${isNew ? 'Einplanen' : 'Speichern'}</button>
@@ -3357,12 +3384,14 @@ function planEntrySheet(orig, after) {
     inp.oninput = () => { if (rid && recs.find(r => r.id === rid)?.title !== inp.value) rid = null; $('#mpErr', body).textContent = ''; drawRecs(); };
     drawRecs();
     $$('[data-slot]', body).forEach(b => b.onclick = () => { slot = b.dataset.slot; $$('[data-slot]', body).forEach(x => x.classList.toggle('on', x === b)); });
+    // Nochmal tippen = offen lassen
+    $$('[data-cook]', body).forEach(b => b.onclick = () => { cook = cook === b.dataset.cook ? null : b.dataset.cook; $$('[data-cook]', body).forEach(x => { x.classList.toggle('on', x.dataset.cook === cook); x.setAttribute('aria-pressed', x.dataset.cook === cook); }); });
     const done = msg => { closeSheet(); if (msg) toast(msg); if (after) after(); else if (route.last === 'rezepte') renderRezepte(); };
     $('#mpSave', body).onclick = () => {
       const text = inp.value.trim(), date = $('#mpDate', body).value;
       if (!text) { $('#mpErr', body).textContent = 'Such ein Rezept aus oder schreib, was es gibt.'; return; }
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { $('#mpErr', body).textContent = 'Wähle einen Tag.'; return; }
-      const entry = { id: orig.id || db.uid(), date, slot, text, ...(rid ? { rid } : {}) };
+      const entry = { id: orig.id || db.uid(), date, slot, text, ...(rid ? { rid } : {}), ...(cook ? { cook } : {}) };
       saveMealPlan([...myMealPlan().filter(x => x.id !== entry.id), entry]);
       navigator.vibrate?.(15);
       const wd = parseKey(date).toLocaleDateString('de-DE', { weekday: 'long' });
@@ -3371,6 +3400,129 @@ function planEntrySheet(orig, after) {
     $('#mpOpen', body)?.addEventListener('click', () => recipeSheet(rid));
     $('#mpDel', body)?.addEventListener('click', () => { saveMealPlan(myMealPlan().filter(x => x.id !== orig.id)); done('Aus dem Plan entfernt'); });
   });
+}
+
+// ---------- Einkaufsliste aus dem Wochenplan ----------
+// Zeitraum frei wählbar; Gerichte einzeln an/aus und mit Portionen. Die Liste wird gespeichert (shopList),
+// abgehakt wird direkt in der App; teilen geht als Text (z. B. WhatsApp oder Erinnerungen).
+const shopList = () => db.setting('shopList') || null;
+const saveShopList = l => db.setSetting('shopList', l);
+const shopOpenCount = l => l ? l.groups.reduce((n, g) => n + g.items.filter(i => !l.done?.[i.key]).length, 0) + (l.extra || []).filter(i => !i.done).length : 0;
+function shopButtonHtml() {
+  const l = shopList(), open = shopOpenCount(l);
+  const range = l ? `${fmtKey(l.from)} – ${fmtKey(l.to)}` : '';
+  return `<div class="shop-bar"><button class="btn btn-ghost" id="shopOpen" style="flex:1">${RICON.cart} ${l ? `Einkaufsliste <span class="small muted">· ${open ? `${open} offen` : 'alles erledigt'} · ${range}</span>` : 'Einkaufsliste erstellen'}</button>
+    ${l ? `<button class="icon-btn" id="shopNew" aria-label="Neue Einkaufsliste erstellen">${ICON.plus}</button>` : ''}</div>`;
+}
+async function shopBuildSheet(state = null) {
+  if (!loadRecipes.at && !recipeLoading) await loadRecipes().catch(() => {});
+  const t = todayKey(), ws = weekStartOf(t);
+  const prev = shopList();
+  const st = state || { from: t, to: addDays(t, 6), off: new Set(), portions: {} };
+  const PRESETS = [['Nächste 7 Tage', t, addDays(t, 6)], ['Bis Sonntag', t, addDays(ws, 6)], ['Nächste Woche', addDays(ws, 7), addDays(ws, 13)], ['Nächste 3 Tage', t, addDays(t, 2)]];
+  const draw = body => {
+    const order = s => PLAN_SLOTS.findIndex(x => x[0] === s);
+    const inRange = mealPlanAll().filter(x => x.date >= st.from && x.date <= st.to).sort((a, b) => a.date.localeCompare(b.date) || order(a.slot) - order(b.slot));
+    const recOf = x => x.rid && allRecipes().find(r => r.id === x.rid && r.kind !== 'pdf' && (r.groups || []).some(g => g.items.length));
+    const withRec = inRange.filter(recOf), without = inRange.filter(x => !recOf(x));
+    const on = withRec.filter(x => !st.off.has(x.id));
+    const dshort = k => parseKey(k).toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'numeric' });
+    body.innerHTML = `<div class="sheet-grip"></div>
+      <div class="row between" style="margin-bottom:6px"><h2 class="h-display h-lg" style="margin:0">Einkaufsliste</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+      <p class="small muted" style="margin:0 0 12px">Für welche Tage kauft ihr ein? Alle Zutaten der geplanten Rezepte werden zusammengerechnet.</p>
+      <div class="chips" style="margin-bottom:10px">${PRESETS.map(([l, a, b], i) => `<button class="chip ${st.from === a && st.to === b ? 'on' : ''}" data-pre="${i}">${l}</button>`).join('')}</div>
+      <div class="od-grid"><label class="field"><span class="eyebrow">von</span><input id="shFrom" class="input" type="date" value="${st.from}"></label><label class="field"><span class="eyebrow">bis</span><input id="shTo" class="input" type="date" value="${st.to}" min="${st.from}"></label></div>
+      <p class="eyebrow" style="margin-top:6px">Gerichte (${on.length}/${withRec.length})</p>
+      ${withRec.length ? `<div class="card li-card">${withRec.map(x => {
+        const r = recOf(x), base = baseServings(r.servings), por = st.portions[x.id] ?? base;
+        return `<div class="li-row shop-dish ${st.off.has(x.id) ? 'off' : ''}">
+          <button class="li-check ${st.off.has(x.id) ? '' : 'on'}" data-shon="${esc(x.id)}" aria-pressed="${!st.off.has(x.id)}" aria-label="${esc(r.title)} mitnehmen">${ICON.check}</button>
+          <div class="li-main"><b>${esc(r.title)}</b><span class="small muted">${dshort(x.date)} · ${slotLabel(x.slot)}${cookLabel(x) ? ` · kocht: ${esc(cookLabel(x))}` : ''}${x.own ? '' : ` · von ${esc(x.by)}`}</span></div>
+          ${base ? `<div class="stepper"><button class="icon-btn" data-por="${esc(x.id)}" data-d="-1" aria-label="weniger Portionen">−</button><span><b>${fmtNum(por)}</b><small>Port.</small></span><button class="icon-btn" data-por="${esc(x.id)}" data-d="1" aria-label="mehr Portionen">+</button></div>` : ''}
+        </div>`; }).join('')}</div>` : `<div class="info-box">In diesem Zeitraum sind keine Rezepte mit Zutaten eingeplant.</div>`}
+      ${without.length ? `<p class="tiny-hint">Ohne Rezept, daher nicht in der Liste: ${esc(without.map(planTitle).join(', '))}</p>` : ''}
+      <button class="btn btn-lime btn-block section" id="shMake" ${on.length ? '' : 'disabled'}>${RICON.cart} Liste erstellen</button>
+      ${prev ? `<p class="tiny-hint">Ersetzt die bisherige Liste (${fmtKey(prev.from)} – ${fmtKey(prev.to)}). Abgehakte Zutaten bleiben abgehakt, wenn sie wieder vorkommen.</p>` : ''}`;
+    const redraw = () => draw(body);
+    $$('[data-pre]', body).forEach(b => b.onclick = () => { const p = PRESETS[+b.dataset.pre]; st.from = p[1]; st.to = p[2]; redraw(); });
+    $('#shFrom', body).onchange = e => { st.from = e.target.value || st.from; if (st.to < st.from) st.to = st.from; redraw(); };
+    $('#shTo', body).onchange = e => { st.to = e.target.value || st.to; if (st.to < st.from) st.from = st.to; redraw(); };
+    $$('[data-shon]', body).forEach(b => b.onclick = () => { const id = b.dataset.shon; if (st.off.has(id)) st.off.delete(id); else st.off.add(id); redraw(); });
+    $$('[data-por]', body).forEach(b => b.onclick = () => {
+      const x = withRec.find(i => i.id === b.dataset.por), base = baseServings(recOf(x).servings);
+      st.portions[x.id] = Math.max(1, (st.portions[x.id] ?? base) + +b.dataset.d); redraw();
+    });
+    $('#shMake', body).onclick = () => {
+      const dishes = on.map(x => { const r = recOf(x), base = baseServings(r.servings); return { recipe: r, factor: base ? (st.portions[x.id] ?? base) / base : 1, label: r.title }; });
+      const groups = buildShoppingList(dishes);
+      const keys = new Set(groups.flatMap(g => g.items.map(i => i.key)));
+      const done = Object.fromEntries(Object.entries(prev?.done || {}).filter(([k]) => keys.has(k)));
+      saveShopList({ from: st.from, to: st.to, made: new Date().toISOString(), dishes: on.map(x => recOf(x).title), groups, done, extra: (prev?.extra || []).filter(i => !i.done) });
+      toast(`${keys.size} Zutaten aus ${dishes.length} ${dishes.length === 1 ? 'Gericht' : 'Gerichten'}`);
+      shopViewSheet();
+      if (route.last === 'rezepte') renderRezepte();
+    };
+  };
+  openSheet('', draw);
+}
+function shopText(l) {
+  const lines = [`Einkaufsliste ${fmtKey(l.from)} – ${fmtKey(l.to)}`];
+  for (const g of l.groups) {
+    const open = g.items.filter(i => !l.done?.[i.key]); if (!open.length) continue;
+    lines.push('', `${g.area}:`, ...open.map(i => `- ${i.amount ? `${i.amount} ` : ''}${i.name}`));
+  }
+  const ex = (l.extra || []).filter(i => !i.done);
+  if (ex.length) lines.push('', 'Außerdem:', ...ex.map(i => `- ${i.text}`));
+  return lines.join('\n');
+}
+function shopViewSheet() {
+  const l = shopList(); if (!l) return shopBuildSheet();
+  const open = shopOpenCount(l);
+  const row = (key, label, sub, done, attr) => `<div class="li-row ${done ? 'done' : ''}"><button class="li-check ${done ? 'on' : ''}" ${attr}="${esc(key)}" aria-pressed="${done}" aria-label="${esc(label)} abhaken">${ICON.check}</button><div class="li-main"><b>${esc(label)}</b>${sub ? `<span class="small muted">${esc(sub)}</span>` : ''}</div></div>`;
+  openSheet(`<div class="sheet-grip"></div>
+    <div class="row between" style="margin-bottom:4px"><h2 class="h-display h-lg" style="margin:0">Einkaufsliste</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    <p class="small muted" style="margin:0 0 12px">${fmtKey(l.from)} – ${fmtKey(l.to)} · ${l.dishes.length} ${l.dishes.length === 1 ? 'Gericht' : 'Gerichte'} · ${open ? `${open} offen` : 'alles erledigt ✓'}</p>
+    <div class="row" style="gap:8px;margin-bottom:12px"><button class="btn btn-lime" id="shShare" style="flex:1">${RICON.share} Teilen / kopieren</button><button class="btn btn-ghost" id="shRe" style="flex:1">Zeitraum ändern</button></div>
+    <form class="list-add" id="shAdd"><input class="input" id="shIn" placeholder="Noch etwas dazu, z. B. Spülmittel" maxlength="80" autocomplete="off" enterkeyhint="done"><button class="btn btn-lime" aria-label="Hinzufügen">${ICON.plus}</button></form>
+    ${l.groups.map(g => `<p class="eyebrow" style="margin:14px 0 6px">${esc(g.area)}</p><div class="card li-card">${g.items.map(i => row(i.key, `${i.amount ? `${i.amount} ` : ''}${i.name}`, i.from.length > 1 || l.dishes.length > 1 ? `für ${i.from.join(', ')}` : '', !!l.done?.[i.key], 'data-shk')).join('')}</div>`).join('')}
+    ${(l.extra || []).length ? `<p class="eyebrow" style="margin:14px 0 6px">Außerdem</p><div class="card li-card">${l.extra.map(i => row(i.id, i.text, '', !!i.done, 'data-shx')).join('')}</div>` : ''}
+    <p class="tiny-hint">Mengen sind aus den Rezepten zusammengerechnet und gerundet. „Vorrat“ sind Dinge, die meist im Haus sind.</p>`, body => {
+    const save = fn => { const x = shopList(); fn(x); saveShopList(x); navigator.vibrate?.(10); shopViewSheet(); if (route.last === 'rezepte') renderRezepte(); };
+    $$('[data-shk]', body).forEach(b => b.onclick = () => save(x => { x.done ||= {}; if (x.done[b.dataset.shk]) delete x.done[b.dataset.shk]; else x.done[b.dataset.shk] = 1; }));
+    $$('[data-shx]', body).forEach(b => b.onclick = () => save(x => { const i = x.extra.find(e => e.id === b.dataset.shx); if (i) i.done = !i.done; }));
+    $('#shAdd', body).onsubmit = e => { e.preventDefault(); const text = $('#shIn', body).value.trim(); if (!text) return; save(x => { x.extra = [...(x.extra || []), { id: db.uid(), text }]; }); setTimeout(() => $('#shIn')?.focus(), 30); };
+    $('#shRe', body).onclick = () => shopBuildSheet({ from: l.from, to: l.to, off: new Set(), portions: {} });
+    $('#shShare', body).onclick = async () => {
+      const text = shopText(l);
+      try { if (navigator.share) { await navigator.share({ title: 'Einkaufsliste', text }); return; } } catch (e) { if (e.name === 'AbortError') return; }
+      try { await navigator.clipboard.writeText(text); toast('Liste kopiert – zum Einfügen z. B. in WhatsApp'); } catch { toast('Kopieren ging nicht'); }
+    };
+  });
+}
+
+// ---------- Rezept aus Fotos oder Screenshots ----------
+async function imageUploadSheet(files) {
+  files = [...files].filter(f => /^image\//.test(f.type) || /\.(jpe?g|png|heic|heif|webp)$/i.test(f.name)).slice(0, 6);
+  if (!files.length) { toast('Bitte ein Foto oder einen Screenshot wählen'); return; }
+  openSheet(`<div class="sheet-grip"></div><div style="text-align:center;padding:24px 0 8px"><div class="r-empty-ic">${RICON.camera}</div><b style="display:block">${files.length === 1 ? 'Foto wird gelesen' : `${files.length} Fotos werden gelesen`}</b><p class="small muted" style="margin:4px 0 18px">Die Texterkennung läuft auf deinem Gerät – das Bild wird nicht hochgeladen. Beim ersten Mal dauert es etwas länger.</p></div>${progressHtml('iprog')}<div class="err" id="ierr"></div>`);
+  const pr = progress($('#iprog'));
+  let lines;
+  try { lines = await ocrImages(files, (p, l) => pr.set(p, l)); }
+  catch (e) {
+    console.warn('Texterkennung', e); pr.hide();
+    const ierr = $('#ierr'); if (ierr) ierr.innerHTML = `Das Foto konnte nicht gelesen werden${navigator.onLine ? '' : ' (beim ersten Mal ist Internet nötig)'}. <button class="link-btn lime" data-close>Schließen</button>`;
+    return;
+  }
+  pr.set(95, 'Zutaten und Schritte werden erkannt …');
+  const d = parseRecipeText(lines);
+  const draft = { ...newRecipe(), ...d, kind: 'recipe', id: db.uid(), isNew: true };
+  draft.title ||= 'Rezept aus Foto';
+  draft.ocrNote = !lines.length ? 'Auf dem Bild wurde kein Text erkannt. Am besten klappt ein gerades, scharfes Foto bei gutem Licht.'
+    : d.found ? 'Aus dem Foto gelesen – die Texterkennung kann sich bei Zahlen und Umlauten vertun, bitte kurz prüfen.'
+    : 'Text erkannt, aber keine Abschnitte „Zutaten“ oder „Zubereitung“ gefunden. Der erkannte Text steht unter Zubereitung – bitte aufteilen.';
+  if (lines.length && !d.found) draft.steps = [{ title: '', text: lines.map(l => l.text).join('\n') }];
+  pr.set(100, d.found ? `Fertig – ${draft.groups.reduce((n, g) => n + g.items.length, 0)} Zutaten, ${draft.steps.length} Schritte` : 'Fertig'); await sleep(400);
+  recipeEditor(draft);
 }
 
 function recipeCardHtml(r) {
@@ -3555,6 +3707,7 @@ function addRecipeSheet() {
     <button class="btn btn-lime btn-block" id="rimport" style="margin-top:8px">${RICON.link} Link übernehmen</button>
     <div class="r-or"><span>oder</span></div>
     <div class="qa-grid2">
+      <label class="r-opt r-opt-wide">${RICON.camera}<b>Foto oder Screenshot</b><span class="small muted">Kochbuch-Seite, Instagram, Zettel – auch mehrere Bilder für ein Rezept</span><input type="file" id="rimgin" accept="image/*" multiple hidden></label>
       <label class="r-opt">${RICON.pdf}<b>PDF hochladen</b><span class="small muted">eigene Rezept-Datei</span><input type="file" id="rpdfin" accept="application/pdf,.pdf" hidden></label>
       <button class="r-opt" id="rself">${ICON.edit}<b>Selbst eintragen</b><span class="small muted">Zutaten und Schritte</span></button>
     </div>`, body => {
@@ -3562,6 +3715,7 @@ function addRecipeSheet() {
     ta.oninput = () => err.textContent = '';
     $('#rself', body).onclick = () => recipeEditor({ ...newRecipe(), id: db.uid() });
     $('#rpdfin', body).onchange = e => { const f = e.target.files[0]; if (f) pdfUploadSheet(f); };
+    $('#rimgin', body).onchange = e => { if (e.target.files.length) imageUploadSheet(e.target.files); };
     $('#rimport', body).onclick = async e => {
       const btn = e.currentTarget;
       const urls = [...new Set((ta.value.match(/https?:\/\/[^\s<>"'„“]+/g) || []).map(u => u.replace(/[).,;!?]+$/, '')))];
@@ -3645,7 +3799,7 @@ function catDatalist() {
 // Bild hochladen (aus Import oder Fotoauswahl) und Rezept speichern
 async function persistRecipe(r, prev = null, step = () => {}) {
   const out = { ...r };
-  delete out.isNew; delete out.found; delete out.pdfNote; delete out.converted;
+  delete out.isNew; delete out.found; delete out.pdfNote; delete out.converted; delete out.ocrNote;
   if (out.pdfFile) {
     step(35, 'Original-PDF wird hochgeladen …');
     out.pdf = await db.uploadRecipeFile(out.owner, `${out.id}.pdf`, new Blob([out.pdfFile], { type: 'application/pdf' }));
@@ -3733,10 +3887,11 @@ function recipeEditor(r) {
   const pdf = d.kind === 'pdf';
   openSheet(`<div class="sheet-grip"></div>
     <div class="row between" style="margin-bottom:12px"><h2 class="h-display h-lg" style="margin:0">${prev ? 'Rezept bearbeiten' : 'Neues Rezept'}</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    ${d.ocrNote ? `<div class="info-box" style="margin-bottom:12px">${esc(d.ocrNote)}</div>` : ''}
     ${d.pdfNote ? `<div class="info-box" style="margin-bottom:12px">${esc(d.pdfNote)} Titel und Original-PDF sind übernommen – Zutaten und Schritte kannst du hier eintragen.</div>` : ''}
     ${d.pdfFile && d.found ? '<p class="small muted" style="margin:-4px 0 12px">Aus dem PDF übernommen – bitte kurz prüfen und speichern. Das Original-PDF wird mitgespeichert.</p>' : ''}
-    ${d.isNew && d.found === false && !d.pdfNote ? '<div class="info-box" style="margin-bottom:12px">Auf der Seite wurden keine strukturierten Rezeptdaten gefunden. Titel und Link sind übernommen – Zutaten und Schritte kannst du ergänzen oder später nachtragen.</div>' : ''}
-    ${d.isNew && d.found && !d.pdfFile ? '<p class="small muted" style="margin:-4px 0 12px">Übernommen – bitte kurz prüfen und speichern.</p>' : ''}
+    ${d.isNew && d.found === false && !d.pdfNote && !d.ocrNote ? '<div class="info-box" style="margin-bottom:12px">Auf der Seite wurden keine strukturierten Rezeptdaten gefunden. Titel und Link sind übernommen – Zutaten und Schritte kannst du ergänzen oder später nachtragen.</div>' : ''}
+    ${d.isNew && d.found && !d.pdfFile && !d.ocrNote ? '<p class="small muted" style="margin:-4px 0 12px">Übernommen – bitte kurz prüfen und speichern.</p>' : ''}
     <div class="field"><label for="et">Titel</label><input id="et" class="input" value="${esc(d.title)}" maxlength="120"></div>
     ${pdf ? '' : `<div class="field"><label for="es">Untertitel (optional)</label><input id="es" class="input" value="${esc(d.subtitle)}" placeholder="z. B. mit Süßkartoffeln & Zwiebel-Jus" maxlength="120"></div>`}
     <div class="field"><label for="ec">Kategorie (optional)</label><input id="ec" class="input" value="${esc(d.category)}" placeholder="z. B. Hausmannskost · Niederländisch" maxlength="80" list="rcatlist">${catDatalist()}</div>

@@ -904,3 +904,23 @@ body.cooking { overflow: hidden; }
 .km-weeks i.now { background: var(--lime); }
 .km-weeks .small { font-size: 10.5px; }
 .run-kv b { font-size: 15px; white-space: nowrap; }
+
+/* ---------- Wochenplan: wer kocht, Einkaufsliste, Foto-Import ---------- */
+.cook-tag { display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0; font-size: 11px; font-weight: 600; padding: 2px 7px 2px 5px; border-radius: 99px; background: var(--card-2); color: var(--text-2); white-space: nowrap; max-width: 92px; overflow: hidden; text-overflow: ellipsis; }
+.cook-tag .ico { width: 13px; height: 13px; }
+.cook-tag.me { background: rgba(var(--lime-rgb), .16); color: var(--lime); }
+.cook-tag.both { background: rgba(var(--lime-rgb), .08); color: var(--text); }
+.shop-bar { display: flex; gap: 8px; align-items: center; margin: 0 0 12px; }
+.shop-bar .btn { justify-content: flex-start; gap: 8px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.shop-dish.off .li-main { opacity: .45; }
+.stepper { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.stepper .icon-btn { width: 30px; height: 30px; font-size: 18px; }
+.stepper span { display: flex; flex-direction: column; align-items: center; min-width: 30px; line-height: 1.1; }
+.stepper small { font-size: 10px; color: var(--text-3); }
+.r-opt-wide { grid-column: 1 / -1; }
+.li-row.done .li-main b { text-decoration: line-through; color: var(--text-3); }
+
+/* Eigene Übung direkt aus der Übungsauswahl anlegen */
+.pick.pick-add { align-items: center; justify-content: center; text-align: center; gap: 6px; padding: 14px 8px; min-height: 140px; background: transparent; border: 2px dashed var(--line-2); color: var(--text-2); }
+.pick.pick-add > .ico { width: 26px; height: 26px; color: var(--lime); }
+.pick.pick-add .pick-name, .pick.pick-add .pick-cur { padding: 0; }
