@@ -1,9 +1,10 @@
 // Service Worker: macht die App offline-fähig und installierbar.
-const VERSION = 'gymlog-v54';
+const VERSION = 'gymlog-v56';
 const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'coach.js', 'store.js', 'exercises.js', 'pictograms.js', 'diary.js', 'recipes.js', 'expenses.js', 'run.js', 'config.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png'];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  // cache: 'reload' = am Browser-Zwischenspeicher vorbei direkt vom Server (GitHub speichert Dateien sonst 10 Min.)
+  e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {
@@ -27,7 +28,8 @@ self.addEventListener('fetch', e => {
   }
   // Eigene Dateien: erst Netz (damit Updates sofort ankommen), offline aus dem Cache.
   if (url.origin === location.origin) {
-    e.respondWith(fetch(req).then(res => {
+    // cache: 'no-cache' fragt jedes Mal beim Server nach, ob es eine neuere Fassung gibt – sonst mischt der Browser alte und neue Dateien
+    e.respondWith(fetch(req, { cache: 'no-cache' }).then(res => {
       const copy = res.clone();
       caches.open(VERSION).then(c => c.put(req, copy));
       return res;

@@ -319,7 +319,7 @@ function renderHome() {
   let hero;
   if (active) {
     const t = active.templateId && plan?.templates[active.templateId];
-    hero = heroHtml(active.entries.map(e => e.exId), 'Läuft gerade', t?.name || 'Freies Training', `<button class="btn btn-lime btn-block" id="resume">${ICON.play} Training fortsetzen</button>`);
+    hero = heroHtml(active.entries.map(e => e.exId), 'Läuft gerade', t?.name || active.tplName || 'Freies Training', `<button class="btn btn-lime btn-block" id="resume">${ICON.play} Training fortsetzen</button>`);
   } else if (!plan) {
     // Ohne Plan kein Hinweis – Freies Training und Übungen stehen direkt darunter
     hero = '';
@@ -1991,11 +1991,31 @@ function renderPlan() {
       <div class="section-head"><h2 class="h-display h-md">Einheiten</h2></div>
       <div class="stack">${Object.values(plan.templates).map(t => `<button class="card row between" data-tpl="${t.id}" style="text-align:left"><div><div class="tn h-display h-md">${esc(t.name)}</div><div class="small muted">${t.items.map(x => esc(ex(x.exId)?.name)).join(' · ')}</div></div>${ICON.edit}</button>`).join('')}</div>
     </div>
-    <button class="btn btn-ghost btn-block section" id="replan">Ziel oder Tage ändern</button>`;
+    <button class="btn btn-ghost btn-block section" id="replan">Ziel oder Tage ändern</button>
+    <button class="link-btn" id="delplan" style="margin:14px auto 0;color:var(--hot)">${ICON.trash} Coach-Plan löschen</button>`;
   bindTop(); bindPlanSeg();
   $$('[data-day]').forEach(b => b.onclick = () => daySheet(Number(b.dataset.day)));
   $$('[data-tpl]').forEach(b => b.onclick = () => templateSheet(b.dataset.tpl));
   $('#replan').onclick = () => { renderPlan.wizard = true; renderPlan(); };
+  $('#delplan').onclick = deleteCoachPlan;
+}
+
+// Coach-Plan löschen: Trainingswerte und Verlauf bleiben, die Einheiten verschwinden aus Woche und Trainingsplan
+function deleteCoachPlan() {
+  const plan = db.plan(); if (!plan) return;
+  if (!confirm('Coach-Plan wirklich löschen?\n\nDie Einheiten verschwinden aus deiner Woche und dem Trainingsplan. Deine bisherigen Trainings und Gewichte bleiben erhalten.')) return;
+  // Bisherige Trainings behalten ihren Namen, auch ohne Plan
+  for (const s of db.sessions()) {
+    const t = s.templateId && plan.templates[s.templateId];
+    if (t && !s.tplName) { s.tplName = t.name; db.saveSession(s); }
+  }
+  // Einzeln eingetragene Coach-Einheiten aus dem Trainingsplan entfernen
+  const tp = myTrainPlan(); const rest = tp.filter(x => x.kind !== 'tpl' && !(x.skip && plan.templates[x.skip]));
+  if (rest.length !== tp.length) saveTrainPlan(rest);
+  db.setPlan(null);
+  renderPlan.wizard = false;
+  toast('Coach-Plan gelöscht');
+  renderPlan();
 }
 
 function renderWizard(existing) {
@@ -2082,7 +2102,7 @@ let progEx = null, progTab = 'trainings';
 const isWork = x => x.done && !x.warm;
 const sessionVolume = s => s.entries.reduce((b, en) => b + en.sets.filter(isWork).reduce((c, x) => c + (x.w || 0) * (x.r || 0), 0), 0);
 const fmtTons = kg => `${(kg / 1000).toLocaleString('de-DE', { maximumFractionDigits: 1 })} t`;
-const sessionName = s => s.outdoor ? (ex(s.entries[0]?.exId)?.name || 'Draußen') : (s.templateId && db.plan()?.templates[s.templateId]?.name) || (s.myPlanId && myPlans().find(x => x.id === s.myPlanId)?.name) || 'Freies Training';
+const sessionName = s => s.outdoor ? (ex(s.entries[0]?.exId)?.name || 'Draußen') : (s.templateId && db.plan()?.templates[s.templateId]?.name) || s.tplName || (s.myPlanId && myPlans().find(x => x.id === s.myPlanId)?.name) || 'Freies Training';
 const sessionMinutes = s => s.end ? Math.max(1, Math.round((new Date(s.end) - new Date(s.date)) / 60000)) : null;
 
 // ---------- Training draußen ----------
