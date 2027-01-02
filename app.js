@@ -4,6 +4,7 @@ import { parseCents, fmtEur, centsInput, myPartFor, mergeExpenses, balances, set
 import { FLOW, CYCLE_COMPLAINTS, MEAL_COMPLAINTS, MEALS, normDay, hasEntry, PHASES, keyOf, parseKey, addDays, diffDays, todayKey, cycleInfo, dayStatus, analyze, rangeOf, buildXlsx, buildPdf, buildDoctorPdf, mealSuggestions, trainingByPhase, symptomMeal, symptomTime } from './diary.js';
 import { GOALS, LEVELS, WEEKDAYS, generatePlan, recommend, exerciseTargets, fmtKg, e1rm, exerciseById, plateau } from './coach.js';
 import * as db from './store.js';
+import { estimateMeal, estimateRecipe, bmr, PAL, KCAL_GOALS, machineMet, strengthMet, outdoorMet, metKcal } from './nutrition.js';
 import { RUN_TYPES, RACE_DISTS, distLabel, fmtPace, fmtDur, parseDur, runZones, zoneTarget, thresholdPace, thresholdHr, predictSec, hrBounds, buildRunPlan, planWeeks, parseTrack, decodePoly, zoneSeconds } from './run.js';
 import { newRecipe, parseImport, parsePdf, scaleIngredient, baseServings, normalizeRecipe, groupsToText, textToGroups, stepsToText, textToSteps, shrinkImage as shrinkRecipeImage, buildRecipePdf, pdfFileName, recipeMinutes, recipeDiet, recipeHas, DIETS, AVOID, favList, stepWithAmounts, stepGroups, groupsFromOutline, ocrImages, parseRecipeText, buildShoppingList } from './recipes.js';
 
@@ -354,7 +355,7 @@ function renderHome() {
       <div class="week">${WEEKDAYS.map((d, i) => {
         const date = new Date(wk); date.setDate(wk.getDate() + i);
         const done = sessions.some(s => sameDay(s.date, date));
-        return `<div class="day ${plan?.week?.[i] ? 'planned' : ''} ${done ? 'done' : ''} ${i === ti ? 'today' : ''}"><div class="d">${d}</div><div class="n">${date.getDate()}</div><div class="pip"></div></div>`;
+        return `<div class="day ${plan?.week?.[i] ? 'planned' : ''} ${done ? 'done' : ''} ${i === ti ? 'today' : ''}" data-wk="${keyOf(date)}" role="button" tabindex="0" aria-label="${WEEKDAYS_LONG?.[i] || d} ansehen"><div class="d">${d}</div><div class="n">${date.getDate()}</div><div class="pip"></div></div>`;
       }).join('')}</div>
     </div>`,
     stats: () => `<div class="section stats">
@@ -373,6 +374,7 @@ function renderHome() {
     ${homeOrder().filter(k => !hidden.includes(k) || (k === 'hero' && active)).map(k => blocks[k]()).join('\n')}
     <button class="home-edit small muted" id="homeEdit">${ICON.edit} Home anpassen</button>`;
   $('#homeEdit').onclick = homeOrderSheet;
+  $$('[data-wk]').forEach(b => b.onclick = () => weekDaySheet(b.dataset.wk));
   $$('[data-sid]').forEach(b => b.onclick = () => sessionSheet(b.dataset.sid));
   bindRecovery(view);
   $('#recInfo', view)?.addEventListener('click', recoveryInfoSheet);
@@ -2103,7 +2105,22 @@ const isWork = x => x.done && !x.warm;
 const sessionVolume = s => s.entries.reduce((b, en) => b + en.sets.filter(isWork).reduce((c, x) => c + (x.w || 0) * (x.r || 0), 0), 0);
 const fmtTons = kg => `${(kg / 1000).toLocaleString('de-DE', { maximumFractionDigits: 1 })} t`;
 const sessionName = s => s.outdoor ? (ex(s.entries[0]?.exId)?.name || 'Draußen') : (s.templateId && db.plan()?.templates[s.templateId]?.name) || s.tplName || (s.myPlanId && myPlans().find(x => x.id === s.myPlanId)?.name) || 'Freies Training';
-const sessionMinutes = s => s.end ? Math.max(1, Math.round((new Date(s.end) - new Date(s.date)) / 60000)) : null;
+// Dauer: Start bis Ende, plus Cardio, das (teilweise) vor dem Start lag – z. B. Laufband gemacht und erst danach eingetragen.
+// Ein Cardio-Satz deckt die Minuten vor dem Abhaken ab; liegt davon etwas vor dem Trainingsstart, kommt es dazu.
+function sessionMinutes(s) {
+  if (!s.end) return null;
+  const start = new Date(s.date).getTime(), end = new Date(s.end).getTime();
+  let extra = 0;
+  if (!s.outdoor) for (const e of s.entries) {
+    if (ex(e.exId)?.type !== 'cardio') continue;
+    for (const x of e.sets) {
+      const m = Number(x.min); if (!x.done || !(m > 0) || !x.at) continue;
+      const from = new Date(x.at).getTime() - m * 60000;
+      extra += Math.min(m, Math.max(0, (start - from) / 60000));
+    }
+  }
+  return Math.max(1, Math.round((end - start) / 60000 + extra));
+}
 
 // ---------- Training draußen ----------
 const fmtDec = (n, d = 1) => Number(n).toLocaleString('de-DE', { maximumFractionDigits: d });
@@ -2557,7 +2574,7 @@ function renderTrainings(sessions, seg) {
           const sets = s.entries.reduce((a, e) => a + e.sets.filter(isWork).length, 0);
           return `<button class="session-card" data-sid="${s.id}">
             <span class="cal"><span>${WEEKDAYS[todayIdx(d)]}</span><b>${d.getDate()}</b></span>
-            <span><span class="sn">${esc(sessionName(s))}</span><span class="small muted">${s.outdoor ? outdoorSummary(s) : `${mins ? `${mins} min · ` : ''}${s.entries.length} Übungen · ${sets} Sätze`}${(() => { const by = conns().filter(c => c.data?.kudos?.[s.id]); return by.length ? `<span class="kudo-badge">👍 ${esc(by.map(connName).join(', '))}</span>` : ''; })()}</span></span>
+            <span><span class="sn">${esc(sessionName(s))}</span><span class="small muted">${s.outdoor ? outdoorSummary(s) : `${mins ? `${mins} min · ` : ''}${s.entries.length} Übungen · ${sets} Sätze`}${(c => c ? ` · ca. ${fmtKcal(c)} kcal` : '')(kcalEnabled() && sessionKcal(s))}${(() => { const by = conns().filter(c => c.data?.kudos?.[s.id]); return by.length ? `<span class="kudo-badge">👍 ${esc(by.map(connName).join(', '))}</span>` : ''; })()}</span></span>
             <span class="thumbs">${s.entries.slice(0, 3).map(e => img(ex(e.exId))).join('')}</span>
           </button>`;
         }).join('')}</div>
@@ -2585,6 +2602,7 @@ function sessionSheet(id) {
       <div class="stat"><div class="v">${(sessionVolume(s) / 1000).toLocaleString('de-DE', { maximumFractionDigits: 1 })}</div><div class="l">Tonnen</div></div>
       <div class="stat"><div class="v">${avgRest ? fmtSec(avgRest) : '–'}</div><div class="l">Ø Pause min</div></div>
     </div>
+    ${(c => c ? `<p class="kcal-line">${FLAME} ca. ${fmtKcal(c)} kcal verbrannt${profileReady() ? '' : ' · <button class="link-btn" data-kprof>genauer mit Körperdaten</button>'}</p>` : '')(kcalEnabled() && sessionKcal(s))}
     ${s.entries.map(e => {
       const exObj = ex(e.exId); if (!exObj) return '';
       const cardio = exObj.type === 'cardio';
@@ -2594,10 +2612,193 @@ function sessionSheet(id) {
       </div>`;
     }).join('')}
     <button class="btn btn-block btn-danger section" id="sdel" style="background:transparent">Training löschen</button>`, body => {
+    $('[data-kprof]', body)?.addEventListener('click', () => kcalProfileSheet(() => sessionSheet(id)));
     $('#sdel', body).onclick = () => {
       if (!confirm('Dieses Training endgültig löschen? Die Werte fehlen danach auch im Verlauf und bei den Empfehlungen.')) return;
       db.deleteSession(id); closeSheet(); toast('Training gelöscht'); renderFortschritt();
     };
+  });
+}
+
+// ---------- Kalorien: Profil, Verbrauch beim Training, Aufnahme aus Mahlzeiten, Tagesbilanz ----------
+// Verbrauch = Grundumsatz (Mifflin-St Jeor aus Geschlecht, Größe, Alter, Gewicht) × Alltag + Training.
+// Training: MET-Wert × persönlicher Grundumsatz pro Stunde × Dauer (Garmin-Datei mit Kalorien hat Vorrang).
+// Aufnahme: Schätzung aus den Beschreibungen der Mahlzeiten (Lebensmittel-Tabelle, Rezepte), jederzeit von Hand änderbar.
+const FLAME = '<svg class="ico" viewBox="0 0 24 24"><path d="M12 3c1 3.5 5 5.5 5 10a5 5 0 0 1-10 0c0-2.2 1-3.6 2.2-4.8.2 1.6 1 2.6 2 3.1C11 8.6 11 5.8 12 3z"/></svg>';
+const kcalEnabled = () => db.setting('kcal') === true; // optional, standardmäßig aus
+const kcalProfile = () => db.setting('kcalProfile') || {};
+const profileReady = () => { const p = kcalProfile(); return !!(p.height && p.birthYear && p.sex); };
+const fmtKcal = v => Math.round(v).toLocaleString('de-DE');
+function weightOn(k) {
+  const log = db.bodyLog().filter(x => Number(x.weight) > 0); if (!log.length) return null;
+  const before = log.filter(x => keyOf(new Date(x.date)) <= k);
+  return Number((before.length ? before[before.length - 1] : log[0]).weight);
+}
+const kgOn = k => weightOn(k) || (kcalProfile().sex === 'w' ? 65 : kcalProfile().sex === 'm' ? 80 : 72);
+const bmrOn = k => bmr(kcalProfile(), kgOn(k));
+function kcalGoal() {
+  const p = kcalProfile(); if (p.goal && KCAL_GOALS[p.goal]) return p.goal;
+  const g = db.plan()?.goal;
+  return g === 'fettabbau' || g === 'definition' ? 'abnehmen' : g === 'muskelaufbau' || g === 'kraft' ? 'zunehmen' : 'halten';
+}
+const sessionActiveMin = s => s.outdoor ? Number(s.entries[0]?.sets?.[0]?.min) || 0 : sessionMinutes(s) || 0;
+// Verbrannte kcal eines Trainings (brutto, wie Sportuhren sie anzeigen)
+function sessionKcal(s) {
+  const k = keyOf(new Date(s.date)); const B = bmrOn(k);
+  if (s.outdoor) {
+    if (s.track?.cal) return Math.round(s.track.cal);
+    const set = s.entries[0]?.sets?.[0] || {}; const min = Number(set.min) || 0; if (!min) return null;
+    return metKcal(outdoorMet(s.entries[0].exId, Number(set.km) || 0, min, s.track?.gain || 0), B, min);
+  }
+  let cardioMin = 0, kc = 0, sets = 0;
+  for (const e of s.entries) {
+    const o = ex(e.exId); if (!o) continue;
+    if (o.type === 'cardio') { for (const x of e.sets) if (x.done && Number(x.min) > 0) { cardioMin += Number(x.min); kc += metKcal(machineMet(e.exId), B, Number(x.min)); } }
+    else sets += e.sets.filter(x => x.done).length;
+  }
+  const mins = sessionMinutes(s);
+  const strMin = mins ? Math.max(0, mins - cardioMin) : sets * 2.5; // ohne Zeit: ca. 2,5 min pro Satz
+  if (sets && strMin) kc += metKcal(strengthMet(sets / strMin), B, strMin);
+  return kc ? Math.round(kc) : null;
+}
+// Für die Tagesbilanz nur der Anteil über dem Grundumsatz (der steckt schon im Tagesbedarf)
+const sessionNetKcal = s => { const kc = sessionKcal(s); if (!kc) return 0; return Math.max(0, kc - Math.round(bmrOn(keyOf(new Date(s.date))) / 24 * sessionActiveMin(s) / 60)); };
+function dayNeed(k) {
+  const p = kcalProfile(); const B = bmrOn(k);
+  const pal = (PAL[p.pal] || PAL.sitzend).f;
+  const sessions = db.sessions().filter(s => s.finished && keyOf(new Date(s.date)) === k);
+  const sport = sessions.reduce((a, s) => a + sessionNetKcal(s), 0);
+  const alltag = Math.round(B * (pal - 1));
+  return { bmr: B, alltag, sport, total: B + alltag + sport, sessions, kg: kgOn(k), kgKnown: !!weightOn(k) };
+}
+// Mahlzeit: eigene Angabe gilt, solange der Text gleich bleibt; sonst Schätzung
+function mealKcal(k, slot, text) {
+  const t = String(text || '').trim(); if (!t) return { kcal: 0, empty: true };
+  const o = db.diaryDay(k)[slot + 'Kcal'];
+  if (o && o.t === t) return { kcal: o.v, manual: true };
+  const est = estimateMeal(t, { recipes: allRecipes() });
+  return { kcal: est.kcal, items: est.items, unknown: est.unknown, none: !est.items.some(i => i.kcal != null) };
+}
+const KCAL_SLOTS = () => [...MEALS, { k: 'snack', label: 'Snacks & Getränke', name: 'Snacks & Getränke' }];
+const PROTEIN_KCAL = 120;
+function dayIntake(k) {
+  const e = db.diaryDay(k);
+  const parts = KCAL_SLOTS().map(m => ({ m, ...mealKcal(k, m.k, e[m.k]) }));
+  const shake = (e.supp || []).includes('protein') ? PROTEIN_KCAL : 0;
+  return { total: parts.reduce((a, p) => a + (p.kcal || 0), 0) + shake, parts, shake, any: parts.some(p => !p.empty) || !!shake };
+}
+const kcalPillText = r => r.empty ? '' : r.manual ? `${fmtKcal(r.kcal)} kcal ✎` : r.none ? 'kcal eintragen' : `ca. ${fmtKcal(r.kcal)} kcal${r.unknown?.length ? ' · ?' : ''}`;
+
+function kcalBoxInner(k) {
+  const need = dayNeed(k), intake = dayIntake(k), goal = kcalGoal();
+  const target = need.total + KCAL_GOALS[goal].delta;
+  const diff = intake.total - need.total, left = target - intake.total;
+  const pct = Math.min(100, target ? intake.total / target * 100 : 0);
+  return `<div class="row between" style="align-items:flex-start"><p class="eyebrow" style="margin:0">Kalorien ${k === todayKey() ? 'heute' : ''}</p><button class="link-btn small" data-kinfo style="margin:0">So wird gerechnet</button></div>
+    <div class="kcal-kv"><div><b>${fmtKcal(intake.total)}</b><span>gegessen</span></div><div><b>${fmtKcal(need.total)}</b><span>Verbrauch</span></div><div class="${left < 0 ? 'plus' : ''}"><b>${diff > 0 ? '+' : diff < 0 ? '−' : '±'}${fmtKcal(Math.abs(diff))}</b><span>Bilanz</span></div></div>
+    <div class="kcal-bar"><i style="width:${pct}%" class="${left < 0 ? 'over' : ''}"></i></div>
+    <p class="small muted" style="margin:6px 0 0">Ziel ${KCAL_GOALS[goal].label}: ca. ${fmtKcal(target)} kcal · ${left >= 0 ? `noch ca. ${fmtKcal(left)} frei` : `ca. ${fmtKcal(-left)} drüber`}</p>
+    <p class="tiny-hint" style="margin-top:4px">Grundumsatz ${fmtKcal(need.bmr)} · Alltag ${fmtKcal(need.alltag)} · Sport ${fmtKcal(need.sport)}${intake.shake ? ` · inkl. Proteinshake ${PROTEIN_KCAL}` : ''}</p>
+    ${profileReady() && need.kgKnown ? '' : `<button class="link-btn small lime" data-kprof style="margin-top:2px">${!profileReady() ? 'Geschlecht, Größe und Alter eintragen' : 'Gewicht unter Körperdaten eintragen'} – für genauere Werte</button>`}`;
+}
+function refreshKcal(k, root = document) {
+  const box = $('#kcalBox', root); if (box) { box.innerHTML = kcalBoxInner(k); bindKcalBox(box, k); }
+  const e = db.diaryDay(k);
+  KCAL_SLOTS().forEach(m => { const el = $(`#kc_${m.k}`, root); if (el) { const t = kcalPillText(mealKcal(k, m.k, e[m.k])); el.textContent = t; el.hidden = !t; } });
+}
+function bindKcalBox(box, k) {
+  $('[data-kinfo]', box)?.addEventListener('click', () => kcalInfoSheet(k));
+  $('[data-kprof]', box)?.addEventListener('click', () => kcalProfileSheet(() => route()));
+}
+
+function mealKcalSheet(k, slot, after) {
+  const m = KCAL_SLOTS().find(x => x.k === slot); const text = String(db.diaryDay(k)[slot] || '').trim();
+  const est = estimateMeal(text, { recipes: allRecipes() }); const cur = mealKcal(k, slot, text);
+  openSheet(`<div class="sheet-grip"></div>
+    <div class="row between" style="margin-bottom:4px"><h2 class="h-display h-lg">${esc(m.name || m.label)}</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    <p class="small muted" style="margin:0 0 12px">${esc(text)}</p>
+    ${est.items.length ? `<div class="card li-card">${est.items.map(i => `<div class="kcal-item ${i.kcal == null ? 'unk' : ''}"><span>${esc(i.text)}${i.recipe ? ' <span class="small muted">(Rezept, pro Portion)</span>' : ''}${i.grams ? ` <span class="small muted">· ca. ${i.grams} ${i.food?.drink ? 'ml' : 'g'}</span>` : ''}</span><b>${i.kcal == null ? 'nicht erkannt' : `${fmtKcal(i.kcal)} kcal`}</b></div>`).join('')}
+      <div class="kcal-item sum"><span>Schätzung</span><b>ca. ${fmtKcal(est.kcal)} kcal</b></div></div>` : ''}
+    ${est.unknown.length ? `<p class="tiny-hint">Nicht erkannt: ${esc(est.unknown.join(', '))}. Trag die Gesamtmenge unten selbst ein oder schreib genauer, z. B. „2 Scheiben Vollkornbrot, 30 g Käse“.</p>` : '<p class="tiny-hint">Mengen helfen: „200 g Quark“, „2 Eier“, „1 Bier“. Ohne Menge rechnet die App mit einer üblichen Portion.</p>'}
+    <div class="field section"><label for="kcIn">Kalorien selbst eintragen (optional)</label><input id="kcIn" class="input" inputmode="numeric" placeholder="${est.kcal ? `ca. ${est.kcal}` : 'z. B. 650'}" value="${cur.manual ? cur.kcal : ''}" autocomplete="off"></div>
+    <div class="err" id="kcErr"></div>
+    <button class="btn btn-lime btn-block" id="kcSave">Speichern</button>
+    ${cur.manual ? '<button class="btn btn-ghost btn-block" id="kcReset" style="margin-top:8px">Wieder schätzen lassen</button>' : ''}`, body => {
+    const write = v => { const e = { ...db.diaryDay(k) }; if (v == null) delete e[slot + 'Kcal']; else e[slot + 'Kcal'] = { v, t: text }; db.setDiaryDay(k, e); closeSheet(); after?.(); };
+    $('#kcSave', body).onclick = () => {
+      const raw = $('#kcIn', body).value.trim().replace(/\./g, '');
+      if (!raw) return write(null);
+      const v = Math.round(Number(raw.replace(',', '.')));
+      if (!isFinite(v) || v < 0 || v > 10000) { $('#kcErr', body).textContent = 'Bitte eine Zahl zwischen 0 und 10.000 eintragen.'; return; }
+      write(v); toast('Kalorien gespeichert');
+    };
+    $('#kcReset', body)?.addEventListener('click', () => write(null));
+  });
+}
+
+function kcalProfileSheet(after) {
+  const p = { sex: '', height: '', birthYear: '', pal: 'sitzend', ...kcalProfile() };
+  let goal = kcalGoal();
+  const w = weightOn(todayKey());
+  openSheet(`<div class="sheet-grip"></div>
+    <div class="row between" style="margin-bottom:4px"><h2 class="h-display h-lg">Für Kalorien</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    <p class="small muted" style="margin:0 0 14px">Daraus berechnet die App deinen Grundumsatz und wie viel du beim Training verbrennst. Die Angaben bleiben privat und werden nicht geteilt.</p>
+    <div class="field"><label>Geschlecht (für die Formel)</label><div class="seg" id="kpSex">${[['w', 'Weiblich'], ['m', 'Männlich'], ['x', 'Keine Angabe']].map(([v, l]) => `<button class="${(p.sex || '') === v ? 'on' : ''}" data-v="${v}">${l}</button>`).join('')}</div></div>
+    <div class="od-grid"><label class="field"><span class="eyebrow">Größe (cm)</span><input id="kpH" class="input" inputmode="numeric" value="${esc(p.height || '')}" placeholder="175"></label><label class="field"><span class="eyebrow">Geburtsjahr</span><input id="kpY" class="input" inputmode="numeric" value="${esc(p.birthYear || '')}" placeholder="1990"></label></div>
+    <p class="tiny-hint" style="margin-top:-4px">Gewicht: ${w ? `${fmtNum(w)} kg aus deinen Körperdaten` : 'noch keins eingetragen – unter Fortschritt → Körperdaten'}. Es wird für jeden Tag das damals aktuelle Gewicht genommen.</p>
+    <div class="field section"><label>Alltag (ohne Sport)</label><div class="seg" id="kpPal">${Object.entries(PAL).map(([v, o]) => `<button class="${p.pal === v ? 'on' : ''}" data-v="${v}">${o.label}<span style="display:block;font-size:11px;opacity:.6;font-weight:500;line-height:1.1">${o.sub}</span></button>`).join('')}</div></div>
+    <div class="field"><label>Ziel</label><div class="seg" id="kpGoal">${Object.entries(KCAL_GOALS).map(([v, o]) => `<button class="${goal === v ? 'on' : ''}" data-v="${v}">${o.label}<span style="display:block;font-size:11px;opacity:.6;font-weight:500;line-height:1.1">${o.delta ? `${o.delta > 0 ? '+' : '−'}${Math.abs(o.delta)} kcal/Tag` : '± 0'}</span></button>`).join('')}</div></div>
+    <div class="err" id="kpErr"></div>
+    <button class="btn btn-lime btn-block" id="kpSave">Speichern</button>`, body => {
+    const seg = (id, fn) => $$(`#${id} button`, body).forEach(b => b.onclick = () => { fn(b.dataset.v); $$(`#${id} button`, body).forEach(x => x.classList.toggle('on', x === b)); });
+    seg('kpSex', v => p.sex = v); seg('kpPal', v => p.pal = v); seg('kpGoal', v => goal = v);
+    $('#kpSave', body).onclick = () => {
+      const h = Number($('#kpH', body).value.trim()), y = Number($('#kpY', body).value.trim()), yNow = new Date().getFullYear();
+      if ($('#kpH', body).value.trim() && (!(h >= 120 && h <= 230))) { $('#kpErr', body).textContent = 'Größe bitte in cm, z. B. 175.'; return; }
+      if ($('#kpY', body).value.trim() && (!(y >= yNow - 100 && y <= yNow - 10))) { $('#kpErr', body).textContent = 'Bitte ein Geburtsjahr wie 1990 eintragen.'; return; }
+      db.setSetting('kcalProfile', { ...(p.sex ? { sex: p.sex } : {}), ...(h ? { height: h } : {}), ...(y ? { birthYear: y } : {}), pal: p.pal, goal });
+      closeSheet(); toast('Gespeichert'); after?.();
+    };
+  });
+}
+
+function kcalInfoSheet(k) {
+  const need = dayNeed(k), p = kcalProfile(), pal = PAL[p.pal] || PAL.sitzend;
+  openSheet(`<div class="sheet-grip"></div>
+    <div class="row between" style="margin-bottom:10px"><h2 class="h-display h-lg">So wird gerechnet</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    <div class="card li-card">
+      <div class="kcal-item"><span>Grundumsatz<span class="small muted" style="display:block">${need.kg} kg${need.kgKnown ? '' : ' (angenommen)'} · ${p.height ? `${p.height} cm` : '170 cm angenommen'} · ${p.birthYear ? `${new Date().getFullYear() - p.birthYear} Jahre` : '35 Jahre angenommen'}</span></span><b>${fmtKcal(need.bmr)}</b></div>
+      <div class="kcal-item"><span>Alltag<span class="small muted" style="display:block">${pal.label} (Faktor ${String(pal.f).replace('.', ',')})</span></span><b>${fmtKcal(need.alltag)}</b></div>
+      <div class="kcal-item"><span>Sport<span class="small muted" style="display:block">${need.sessions.length ? need.sessions.map(s => `${esc(sessionName(s))} ca. ${fmtKcal(sessionKcal(s) || 0)} kcal`).join(' · ') : 'kein Training'}</span></span><b>${fmtKcal(need.sport)}</b></div>
+      <div class="kcal-item sum"><span>Verbrauch</span><b>${fmtKcal(need.total)}</b></div>
+    </div>
+    <div class="small muted section" style="line-height:1.55">
+      <p style="margin:0 0 8px"><b>Grundumsatz</b>: Mifflin-St-Jeor-Formel aus Gewicht, Größe, Alter und Geschlecht.</p>
+      <p style="margin:0 0 8px"><b>Training</b>: Ausdauer nach Tempo (Laufen, Gehen, Rad, Schwimmen) bzw. Gerät, Krafttraining nach Dauer und wie dicht die Sätze aufeinander folgen. Kommt eine Garmin-Datei mit Kalorien, zählt deren Wert. In der Bilanz zählt nur der Teil über dem Grundumsatz, der steckt ja schon im Tagesbedarf.</p>
+      <p style="margin:0 0 8px"><b>Essen</b>: geschätzt aus deinen Beschreibungen mit üblichen Portionen. Rezepte aus deiner Sammlung werden aus den Zutaten berechnet. Tipp auf „ca. … kcal“ zeigt, was erkannt wurde, und dort kannst du den Wert selbst eintragen.</p>
+      <p style="margin:0">Alles sind Richtwerte mit ±10–20 % Ungenauigkeit. Aussagekräftig ist der Trend über mehrere Tage zusammen mit dem Gewicht.</p>
+    </div>
+    <button class="btn btn-ghost btn-block section" id="kiProf">Körperdaten für Kalorien bearbeiten</button>`, body => {
+    $('#kiProf', body).onclick = () => kcalProfileSheet(() => route());
+  });
+}
+
+// Home „Diese Woche“: Tag antippen → Trainings dieses Tages
+function weekDaySheet(k) {
+  const list = db.sessions().filter(s => s.finished && keyOf(new Date(s.date)) === k).sort((a, b) => new Date(a.date) - new Date(b.date));
+  const planned = k >= todayKey() ? trainItemsOf(k).filter(x => !x.skip && !trainDone(x)) : [];
+  const kon = kcalEnabled();
+  const kc = kon ? list.reduce((a, s) => a + (sessionKcal(s) || 0), 0) : 0, mins = list.reduce((a, s) => a + sessionActiveMin(s), 0);
+  openSheet(`<div class="sheet-grip"></div>
+    <div class="row between" style="margin-bottom:4px"><h2 class="h-display h-lg">${esc(dayLabel(k))}</h2><button class="icon-btn" data-close aria-label="Schließen">${ICON.x}</button></div>
+    <p class="small muted" style="margin:0 0 12px">${list.length ? `${list.length} ${list.length === 1 ? 'Training' : 'Trainings'}${mins ? ` · ${mins} min` : ''}${kc ? ` · ca. ${fmtKcal(kc)} kcal` : ''}` : k > todayKey() ? 'Noch nichts erledigt' : 'Kein Training an diesem Tag'}</p>
+    ${list.length ? `<div class="stack">${list.map(s => { const m = sessionActiveMin(s), c = kon && sessionKcal(s); return `<button class="session-card" data-sid="${s.id}">
+      <span class="cal"><span>${fmtTime(s.date)}</span><b style="font-size:13px">Uhr</b></span>
+      <span><span class="sn">${esc(sessionName(s))}</span><span class="small muted">${s.outdoor ? outdoorSummary(s) : `${m ? `${m} min · ` : ''}${s.entries.length} Übungen`}${c ? ` · ca. ${fmtKcal(c)} kcal` : ''}</span></span>
+      <span class="thumbs">${s.entries.slice(0, 3).map(e => img(ex(e.exId))).join('')}</span></button>`; }).join('')}</div>` : ''}
+    ${planned.length ? `<p class="eyebrow section">Geplant</p><div class="stack">${planned.map(x => { const i = trainItemInfo(x); return `<div class="card row between"><div><b>${esc(i.title)}</b><span class="small muted" style="display:block">${esc(i.sub || '')}</span></div></div>`; }).join('')}</div>` : ''}
+    ${!list.length && !planned.length ? `<div class="info-box">${k > todayKey() ? 'Für diesen Tag ist nichts geplant.' : 'Ruhetag – Erholung gehört dazu.'}</div>` : ''}`, body => {
+    $$('[data-sid]', body).forEach(b => b.onclick = () => sessionSheet(b.dataset.sid));
   });
 }
 
@@ -2682,8 +2883,10 @@ function mealHomeCard() {
   const order = MEALS.map(m => m.k); const from = order.indexOf(now);
   const target = [...order.slice(from), ...order.slice(0, from)].find(k => !d.meals[k].text) || now;
   const done = MEALS.filter(m => d.meals[m.k].text).length;
+  const it = kcalEnabled() ? dayIntake(todayKey()) : { any: false }, nd = it.any ? dayNeed(todayKey()) : null;
   return `<div class="section"><div class="section-head"><h2 class="h-display h-md">Essen</h2><a class="small muted" href="#/essen" data-meal-go="">Verlauf ›</a></div>
     <div class="card meal-home">
+      ${it.any ? `<div class="meal-kcal-home"><span>${FLAME} ca. <b>${fmtKcal(it.total)}</b> von ${fmtKcal(nd.total + KCAL_GOALS[kcalGoal()].delta)} kcal</span><span class="kcal-bar"><i style="width:${Math.min(100, it.total / Math.max(1, nd.total + KCAL_GOALS[kcalGoal()].delta) * 100)}%"></i></span></div>` : ''}
       ${MEALS.map(m => { const x = d.meals[m.k]; return `<button class="meal-home-row ${m.k === now ? 'now' : ''}" data-meal-go="${m.k}"><span class="meal-lbl">${m.label}</span><span class="ellipsis ${x.text ? '' : 'muted'}">${x.text ? esc(x.text) : 'noch offen'}</span>${x.tags.length ? `<b style="color:var(--hot)">${x.tags.length}</b>` : x.text ? '<b class="lime">✓</b>' : '<b></b>'}</button>`; }).join('')}
       <div style="margin-top:10px" id="homeSymp">${symptomsHtml(todayKey())}</div>
       <div style="margin-top:10px" id="homeSupp">${suppHtml(todayKey())}</div>
@@ -2722,11 +2925,13 @@ function bindSupp(root, after) {
 let mealTab = 'tag', mealDay = null, mealSaveTimer = null, mealFocus = null;
 const dayLabel = k => { const t = todayKey(); return k === t ? 'Heute' : k === addDays(t, -1) ? 'Gestern' : fmtDateLong(parseKey(k)); };
 
-function mealCardHtml(m, x) {
+function mealCardHtml(m, x, k) {
   // Ältere Einträge hatten Beschwerden direkt an der Mahlzeit – die bleiben sichtbar
   const old = [x.tags.join(', '), x.note].filter(Boolean).join(' – ');
+  const showK = k && kcalEnabled();
+  const pill = showK ? kcalPillText(mealKcal(k, m.k, x.text)) : '';
   return `<div class="card diary-card" data-meal="${m.k}">
-    <label class="diary-h" for="m_${m.k}">${m.label}</label>
+    <div class="row between"><label class="diary-h" for="m_${m.k}">${m.label}</label>${showK ? `<button class="kcal-pill" id="kc_${m.k}" data-kcal="${m.k}" ${pill ? '' : 'hidden'}>${esc(pill)}</button>` : ''}</div>
     <textarea id="m_${m.k}" class="input textarea" rows="2" placeholder="${m.hint}">${esc(x.text)}</textarea>
     <div class="sugg" id="sg_${m.k}"></div>
     ${old ? `<p class="small" style="margin:8px 0 0;color:var(--hot)">» ${esc(old)}</p>` : ''}
@@ -2789,7 +2994,9 @@ function bindMealCards(root, k) {
     clearTimeout(mealSaveTimer); mealSaveTimer = null;
     const e = { ...db.diaryDay(k) };
     for (const m of MEALS) e[m.k] = $(`#m_${m.k}`, root).value;
+    const sn = $('#m_snack', root); if (sn) { if (sn.value.trim()) e.snack = sn.value; else delete e.snack; }
     db.setDiaryDay(k, e);
+    refreshKcal(k);
     if (status) { status.textContent = 'Gespeichert'; status.classList.add('ok'); }
   };
   const later = () => { if (status) { status.textContent = 'Speichert …'; status.classList.remove('ok'); } clearTimeout(mealSaveTimer); mealSaveTimer = setTimeout(save, 600); };
@@ -2836,7 +3043,9 @@ function renderEssen() {
   if (mealTab === 'tag') {
     const k = mealDay || todayKey();
     flush = bindMealCards($('#mealCards'), k);
-    bindSupp($('#suppBox'));
+    bindSupp($('#suppBox'), () => refreshKcal(k));
+    if ($('#kcalBox')) bindKcalBox($('#kcalBox'), k);
+    $('#mealCards').addEventListener('click', ev => { const b = ev.target.closest('[data-kcal]'); if (!b) return; flush(); mealKcalSheet(k, b.dataset.kcal, renderEssen); });
     bindSymptoms($('#sympBox'), () => { flush(); renderEssen(); });
     if (mealFocus) {
       const ta = $(`#m_${mealFocus}`); mealFocus = null;
@@ -2861,8 +3070,10 @@ function mealDayView(diary) {
       <div style="text-align:center"><div class="h-display h-md">${dayLabel(k)}</div><div class="small muted">${[k === today || k === addDays(today, -1) ? fmtDate(parseKey(k)) : '', st.cycleDay ? `Zyklustag ${st.cycleDay}` : ''].filter(Boolean).join(' · ')}</div></div>
       <button class="icon-btn" id="mNext" aria-label="Nächster Tag" style="transform:scaleX(-1)" ${k >= today ? 'disabled' : ''}>${ICON.back}</button>
     </div>
+    ${kcalEnabled() ? `<div class="card kcal-card section" id="kcalBox">${kcalBoxInner(k)}</div>` : ''}
     <div class="section" id="suppBox">${suppHtml(k)}</div>
-    <div class="stack section" id="mealCards">${MEALS.map(m => mealCardHtml(m, d.meals[m.k])).join('')}</div>
+    <div class="stack section" id="mealCards">${MEALS.map(m => mealCardHtml(m, d.meals[m.k], k)).join('')}
+      ${!kcalEnabled() ? '' : mealCardHtml({ k: 'snack', label: 'Snacks & Getränke', hint: 'z. B. Apfel, 1 Cappuccino, 2 Bier' }, { text: diary[k]?.snack || '', tags: [], note: '' }, k)}</div>
     <div class="section" id="sympBox">${symptomsHtml(k)}</div>
     <p class="tiny-hint" style="text-align:center"><span id="mealStatus" class="save-status">Wird automatisch gespeichert</span></p>
     ${recent.length ? `<div class="section"><div class="section-head"><h2 class="h-display h-md">Letzte Tage</h2></div>
@@ -4339,12 +4550,13 @@ const FEATURES = [
   { id: 'fmeals', label: 'Essen', hint: 'Mahlzeiten, Supplements und Beschwerden nach dem Essen', on: () => mealsEnabled() },
   { id: 'frecipes', label: 'Rezepte', hint: 'Eure Rezeptsammlung – gemeinsam mit der verbundenen Person', on: () => recipesEnabled() },
   { id: 'flists', label: 'Listen', hint: 'Wünsche, Dates & Bucket-List, Filme & Serien, gemeinsame Ausgaben', on: () => listsEnabled() },
+  { id: 'fkcal', label: 'Kalorien', hint: 'Verbrauch beim Training, Schätzung aus Mahlzeiten und Tagesbilanz (Mahlzeiten im Reiter Essen)', on: () => kcalEnabled() },
 ];
-const featureSummary = () => { const on = FEATURES.filter(f => f.on()).map(f => f.label); return on.length ? `An: ${on.join(', ')}` : 'Zyklus, Essen, Rezepte und Listen einblenden'; };
+const featureSummary = () => { const on = FEATURES.filter(f => f.on()).map(f => f.label); return on.length ? `An: ${on.join(', ')}` : 'Zyklus, Essen, Rezepte, Listen und Kalorien einblenden'; };
 
 function featuresSheet() {
   openSheet(`${subHead('Funktionen')}
-    <p class="small muted" style="margin:0 0 14px">Jede Funktion bekommt einen eigenen Reiter unten. Beim Ausblenden bleiben deine Daten erhalten.</p>
+    <p class="small muted" style="margin:0 0 14px">Zyklus, Essen, Rezepte und Listen bekommen je einen eigenen Reiter unten, Kalorien erscheinen bei Training, Essen und Körperdaten. Beim Ausblenden bleiben deine Daten erhalten.</p>
     <div class="stack">${FEATURES.map(f => `<button class="toggle-row" id="${f.id}" aria-pressed="${f.on()}"><span><b>${f.label}</b><span class="small muted" style="display:block">${f.hint}</span></span><span class="switch ${f.on() ? 'on' : ''}"></span></button>`).join('')}</div>`, body => {
     bindBack(body);
     const done = (on, label) => { toast(on ? `${label} aktiviert – neuer Reiter unten` : `${label} ausgeblendet (Daten bleiben erhalten)`); route.after = featuresSheet; route(); };
@@ -4352,6 +4564,7 @@ function featuresSheet() {
     $('#fmeals', body).onclick = () => { const on = !mealsEnabled(); db.setSetting('meals', on); done(on, 'Essen'); };
     $('#frecipes', body).onclick = () => { const on = !recipesEnabled(); db.setSetting('recipes', on); done(on, 'Rezepte'); };
     $('#flists', body).onclick = () => { const on = !listsEnabled(); db.setSetting('listsOn', on); done(on, 'Listen'); };
+    $('#fkcal', body).onclick = () => { const on = !kcalEnabled(); db.setSetting('kcal', on); toast(on ? 'Kalorien aktiviert – unter Körperdaten kannst du Größe und Alter eintragen' : 'Kalorien ausgeblendet (Daten bleiben erhalten)'); route.after = featuresSheet; route(); };
   });
 }
 
@@ -4686,6 +4899,7 @@ function renderBody(seg) {
       return `<button class="stat body-stat ${f.k === bodyMetric ? 'on' : ''}" data-m="${f.k}"><div class="v">${fmtNum(l[f.k])}<span class="muted" style="font-size:14px"> ${f.u}</span></div><div class="l">${f.l}${dd ? ` · ${dd > 0 ? '+' : '−'}${fmtNum(Math.abs(dd))}` : ''}</div></button>`;
     }).join('')}</div>` : all.length ? '' : `
     <div class="hero hero-rest"><span class="tag">Körperdaten</span><h2 class="h-display h-xl" style="margin:14px 0 8px">Mehr als<br>die Waage.</h2><p class="muted" style="margin:0">Trag Gewicht und Umfänge ein und sieh, wie sich dein Körper verändert.</p></div>`}
+    ${!kcalEnabled() ? '' : (() => { const kp = kcalProfile(); const sx = { w: 'weiblich', m: 'männlich', x: 'keine Angabe' }[kp.sex]; return `<button class="card row between section kprof-card" id="kprofEdit" style="text-align:left;width:100%"><div><p class="eyebrow" style="margin:0 0 2px">Für Kalorien</p><span class="small ${profileReady() ? '' : 'muted'}">${profileReady() ? `${sx} · ${kp.height} cm · ${new Date().getFullYear() - kp.birthYear} Jahre · ${(PAL[kp.pal] || PAL.sitzend).label} · Ziel ${KCAL_GOALS[kcalGoal()].label}` : 'Geschlecht, Größe und Alter eintragen – für Grundumsatz und verbrannte Kalorien'}</span></div>${ICON.edit}</button>`; })()}
     <p class="small muted section" style="margin-bottom:10px">${lead}</p>
     <button class="btn btn-lime btn-block" id="addbody">${ICON.plus} Messung eintragen</button>
     ${log.length ? `<div class="section"><p class="eyebrow">${bodyPart === 'alle' ? 'Alle Messungen' : `Messungen ${DAYPARTS.find(p => p[0] === bodyPart)[1].toLowerCase()}`}</p><div class="card">${log.slice().reverse().map(x => `<div class="pr-row" style="grid-template-columns:74px 1fr auto"><span class="muted small">${fmtDate(x.date)}${x.timed ? `<br>${fmtTime(x.date)} Uhr` : ''}</span><span class="small">${BODY_FIELDS.filter(f => x[f.k] !== undefined && x[f.k] !== '').map(f => `${fmtNum(x[f.k])} ${f.u}`).join(' · ')}</span><button class="icon-btn" data-del="${x.id}" aria-label="Messung löschen" style="width:32px;height:32px;background:transparent">${ICON.trash}</button></div>`).join('')}</div></div>` : ''}`;
@@ -4694,6 +4908,7 @@ function renderBody(seg) {
   $$('[data-bp]').forEach(b => b.onclick = () => { bodyPart = b.dataset.bp; renderFortschritt(); });
   $$('[data-del]').forEach(b => b.onclick = () => { if (confirm('Diese Messung löschen?')) { db.deleteBody(b.dataset.del); renderFortschritt(); } });
   $('#addbody').onclick = bodySheet;
+  $('#kprofEdit')?.addEventListener('click', () => kcalProfileSheet(renderFortschritt));
 }
 function bodySheet() {
   const last = db.bodyLog().slice(-1)[0] || {};

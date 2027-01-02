@@ -1,6 +1,6 @@
 // Service Worker: macht die App offline-fähig und installierbar.
-const VERSION = 'gymlog-v56';
-const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'coach.js', 'store.js', 'exercises.js', 'pictograms.js', 'diary.js', 'recipes.js', 'expenses.js', 'run.js', 'config.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png'];
+const VERSION = 'gymlog-v58';
+const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'coach.js', 'store.js', 'exercises.js', 'pictograms.js', 'diary.js', 'recipes.js', 'expenses.js', 'run.js', 'nutrition.js', 'config.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png'];
 
 self.addEventListener('install', e => {
   // cache: 'reload' = am Browser-Zwischenspeicher vorbei direkt vom Server (GitHub speichert Dateien sonst 10 Min.)

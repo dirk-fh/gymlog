@@ -47,7 +47,7 @@
           if (navigator.serviceWorker) jobs.push(navigator.serviceWorker.getRegistrations().then(function (rs) { return Promise.all(rs.map(function (r) { return r.unregister(); })); }));
           if (window.caches) jobs.push(caches.keys().then(function (ks) { return Promise.all(ks.map(function (k) { return caches.delete(k); })); }));
           // Alle App-Dateien am Browser-Zwischenspeicher vorbei neu holen, damit keine alte Fassung hängen bleibt
-          var files = ['index.html', 'app.js', 'app.css', 'coach.js', 'store.js', 'exercises.js', 'pictograms.js', 'diary.js', 'recipes.js', 'expenses.js', 'run.js', 'config.js', 'sw.js'];
+          var files = ['index.html', 'app.js', 'app.css', 'coach.js', 'store.js', 'exercises.js', 'pictograms.js', 'diary.js', 'recipes.js', 'expenses.js', 'run.js', 'nutrition.js', 'config.js', 'sw.js'];
           if (window.fetch) jobs.push(Promise.all(files.map(function (f) { return fetch(f, { cache: 'reload' }).catch(function () {}); })));
           this.disabled = true; this.textContent = 'Lädt neu …';
           Promise.all(jobs).catch(function () {}).then(function () { location.reload(); });

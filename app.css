@@ -924,3 +924,28 @@ body.cooking { overflow: hidden; }
 .pick.pick-add { align-items: center; justify-content: center; text-align: center; gap: 6px; padding: 14px 8px; min-height: 140px; background: transparent; border: 2px dashed var(--line-2); color: var(--text-2); }
 .pick.pick-add > .ico { width: 26px; height: 26px; color: var(--lime); }
 .pick.pick-add .pick-name, .pick.pick-add .pick-cur { padding: 0; }
+
+/* ---------- Kalorien ---------- */
+.kcal-card .kcal-kv { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 8px 0 10px; }
+.kcal-kv div { display: flex; flex-direction: column; }
+.kcal-kv b { font-family: var(--font-display, inherit); font-size: 24px; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.kcal-kv span { font-size: 12px; color: var(--text-3); }
+.kcal-kv .minus b { color: var(--ok); }
+.kcal-kv .plus b { color: var(--warn); }
+.kcal-bar { display: block; height: 8px; border-radius: 99px; background: var(--card-2); overflow: hidden; }
+.kcal-bar i { display: block; height: 100%; border-radius: 99px; background: var(--lime); }
+.kcal-bar i.over { background: var(--warn); }
+.kcal-pill { font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 99px; background: rgba(var(--lime-rgb), .12); color: var(--lime); white-space: nowrap; }
+.kcal-pill[hidden] { display: none; }
+.kcal-item { display: flex; justify-content: space-between; gap: 12px; padding: 10px 12px; border-bottom: 1px solid var(--line); font-size: 14px; }
+.kcal-item:last-child { border-bottom: 0; }
+.kcal-item b { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.kcal-item.unk b { color: var(--warn); font-weight: 500; font-size: 12px; }
+.kcal-item.sum { background: var(--card-2); }
+.kcal-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 10px 0 4px; font-size: 14px; color: var(--text-2); }
+.kcal-line .ico { width: 16px; height: 16px; color: var(--warn); }
+.kcal-line .link-btn { display: inline; margin: 0; }
+.meal-kcal-home { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; font-size: 13px; color: var(--text-2); }
+.meal-kcal-home .ico { width: 14px; height: 14px; vertical-align: -2px; color: var(--warn); }
+.week .day[data-wk] { cursor: pointer; }
+.week .day[data-wk]:active { transform: scale(.94); }
